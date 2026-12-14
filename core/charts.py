@@ -1,0 +1,304 @@
+"""Interactive Plotly charts for the integrated Smart Rice AWD & Biogas Slurry Streamlit DSS."""
+
+from datetime import timedelta
+from typing import Dict, Any, Optional
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+
+
+def plot_soil_water_profile(
+    curr_cm: float,
+    target_cm: float,
+    trigger_cm: float,
+    is_blind_zone: bool = False,
+    virtual_cm: Optional[float] = None,
+) -> go.Figure:
+    """Interactive soil/water cross-section profile (supports down to -20 cm, fixing GAS -10 cm floor)."""
+    fig = go.Figure()
+
+    # Background zones
+    fig.add_hrect(y0=0, y1=16, fillcolor="rgba(56, 189, 248, 0.14)", line_width=0, annotation_text="湛水表層 (孔隙率 100%)", annotation_position="top left")
+    fig.add_hrect(y0=-15, y1=0, fillcolor="rgba(180, 130, 80, 0.18)", line_width=0, annotation_text="根系好氧安全層 (0 至 -15 cm)", annotation_position="bottom left")
+    fig.add_hrect(y0=-22, y1=-15, fillcolor="rgba(239, 68, 68, 0.14)", line_width=0, annotation_text="乾旱逆境區 (< -15 cm)", annotation_position="bottom left")
+
+    eff_cm = virtual_cm if (is_blind_zone and virtual_cm is not None) else curr_cm
+
+    # Current water column bar
+    fig.add_trace(go.Bar(
+        x=["當前實測／推估水位"],
+        y=[eff_cm - (-22)],
+        base=[-22],
+        width=[0.42],
+        marker_color="#0284C7" if eff_cm >= 0 else ("#D97706" if eff_cm > -15 else "#DC2626"),
+        text=[f"{eff_cm:+.1f} cm" + (" (虛擬)" if is_blind_zone else "")],
+        textposition="outside",
+        name="當前水位",
+        hovertemplate="水位：%{text}<extra></extra>",
+    ))
+
+    # Target water column bar
+    fig.add_trace(go.Bar(
+        x=["目標補水水位"],
+        y=[target_cm - (-22)],
+        base=[-22],
+        width=[0.42],
+        marker_color="#16A34A",
+        text=[f"{target_cm:+.1f} cm"],
+        textposition="outside",
+        name="目標補水",
+        hovertemplate="目標水位：%{text}<extra></extra>",
+    ))
+
+    # Reference lines
+    fig.add_hline(y=0, line_dash="solid", line_color="#5C4033", line_width=2.5, annotation_text="土面基準 0.0 cm (水尺 10 cm)", annotation_position="top right")
+    fig.add_hline(y=trigger_cm, line_dash="dot", line_color="#EA580C", line_width=2, annotation_text=f"本期觸發線 ({trigger_cm:+.1f} cm)", annotation_position="bottom right")
+    fig.add_hline(y=-15, line_dash="dash", line_color="#DC2626", line_width=2, annotation_text="Safe AWD 安全警戒紅線 (-15.0 cm)", annotation_position="bottom right")
+
+    if is_blind_zone and virtual_cm is not None:
+        fig.add_hline(y=curr_cm, line_dash="dashdot", line_color="#6B7280", line_width=1.5, annotation_text=f"實體感測器卡死下限 ({curr_cm:+.1f} cm)", annotation_position="top right")
+
+    fig.update_layout(
+        title="即時田間土壤剖面與水位示意圖",
+        yaxis=dict(title="相對土面水位 (cm)", range=[-22, 17], zeroline=False),
+        xaxis=dict(title=""),
+        showlegend=False,
+        height=390,
+        margin=dict(l=40, r=20, t=45, b=20),
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def plot_mlr_forecast_curve(
+    now_time,
+    forecast: Dict[str, Any],
+    trigger_cm: float,
+) -> go.Figure:
+    """Two-stage drawdown curve showing slope steepening below 0 cm plus operational confidence window."""
+    v0 = forecast["virtual_cm"]
+    r_surf = forecast["surface_rate_cm_day"]
+    r_sub = forecast["subsurface_rate_cm_day"]
+
+    # Build piecewise path (central, early, late)
+    max_days = max(1.0, min(14.0, forecast["days_to_redline"] + 1.0))
+    t_grid = np.linspace(0, max_days, 120)
+
+    def simulate_path(surf_r: float, sub_r: float):
+        ys = []
+        for dt in t_grid:
+            if v0 > 0:
+                t_zero = v0 / max(0.2, surf_r)
+                if dt <= t_zero:
+                    ys.append(v0 - surf_r * dt)
+                else:
+                    ys.append(-(dt - t_zero) * sub_r)
+            else:
+                ys.append(v0 - sub_r * dt)
+        return np.array(ys)
+
+    y_mid = simulate_path(r_surf, r_sub)
+    ratio_fast = (forecast["days_to_trigger"] / max(0.05, forecast["days_to_trigger_early"])) if forecast["days_to_trigger_early"] > 0 else 1.25
+    ratio_slow = (forecast["days_to_trigger"] / max(0.05, forecast["days_to_trigger_late"])) if forecast["days_to_trigger_late"] > 0 else 0.78
+    y_fast = simulate_path(r_surf * min(1.8, max(1.1, ratio_fast)), r_sub * min(1.8, max(1.1, ratio_fast)))
+    y_slow = simulate_path(r_surf * max(0.45, min(0.9, ratio_slow)), r_sub * max(0.45, min(0.9, ratio_slow)))
+
+    time_labels = [now_time + timedelta(days=float(d)) for d in t_grid]
+
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=time_labels + time_labels[::-1],
+        y=np.concatenate([y_slow, y_fast[::-1]]),
+        fill="toself",
+        fillcolor="rgba(27, 122, 67, 0.14)",
+        line=dict(color="rgba(255,255,255,0)"),
+        name="MLR 預測信賴區間",
+        hoverinfo="skip",
+    ))
+    fig.add_trace(go.Scatter(
+        x=time_labels,
+        y=y_mid,
+        mode="lines",
+        line=dict(color="#1B7A43", width=3),
+        name="MLR 兩階段推估水位",
+        hovertemplate="%{x|%m/%d %H:%M}<br>推估水位：%{y:.1f} cm<extra></extra>",
+    ))
+
+    fig.add_hline(y=0, line_dash="solid", line_color="#78350F", line_width=1.5, annotation_text="土面 0 cm（進入孔隙衰退段）")
+    fig.add_hline(y=trigger_cm, line_dash="dot", line_color="#EA580C", line_width=2, annotation_text=f"建議補水線 ({trigger_cm:+.1f} cm)")
+    fig.add_hline(y=-15, line_dash="dash", line_color="#DC2626", line_width=2, annotation_text="Safe AWD 紅線 (-15 cm)")
+
+    fig.update_layout(
+        title="MLR 兩階段水位消退與下次補水時程預測（表水 ➔ 土下孔隙／盲區）",
+        xaxis_title="預測時間",
+        yaxis_title="相對土面水位 (cm)",
+        yaxis=dict(range=[min(-18, float(y_mid.min()) - 1), max(12, v0 + 2)]),
+        height=380,
+        margin=dict(l=45, r=20, t=45, b=35),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def plot_episode_backtest(bt_df: pd.DataFrame) -> go.Figure:
+    """Grouped bar chart comparing Actual vs Old GAS (3.0 cm/d) vs New MLR across Oct AWD cycles."""
+    fig = go.Figure()
+    fig.add_trace(go.Bar(
+        name="實際落乾耗時 (天)",
+        x=bt_df["循環事件"],
+        y=bt_df["實際耗時 (天)"],
+        marker_color="#1E293B",
+    ))
+    fig.add_trace(go.Bar(
+        name="原 GAS 固定速率 3.0 (天)",
+        x=bt_df["循環事件"],
+        y=bt_df["GAS 定速預測 (天)"],
+        marker_color="#94A3B8",
+    ))
+    fig.add_trace(go.Bar(
+        name="新 MLR 動態模型預測 (天)",
+        x=bt_df["循環事件"],
+        y=bt_df["MLR 預測 (天)"],
+        marker_color="#16A34A",
+    ))
+    fig.update_layout(
+        title="10 月實測 AWD 循環回測：新 MLR 動態模型 vs. 原 GAS 固定速率",
+        barmode="group",
+        yaxis_title="達到補水／觸底耗時 (天)",
+        xaxis_tickangle=-20,
+        height=370,
+        margin=dict(l=40, r=20, t=45, b=85),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def plot_field_comparison_timeseries(df: pd.DataFrame) -> go.Figure:
+    """Two-panel hourly telemetry comparing FD-1081 vs FD-1082 water depth and EC (Sep flooded vs Oct AWD)."""
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
+        subplot_titles=("兩片試驗田逐時水位對比（含 9 月慣行 vs. 10 月 AWD、颱風與觸底盲區）", "表土電導度 EC 演變（水位觸底期間 EC 仍持續上升驗證蒸散濃縮）"),
+    )
+    colors = {"FD-1081": "#1D4ED8", "FD-1082": "#059669"}
+    for fname, grp in df.groupby("name", sort=True):
+        g = grp.sort_values("log_time")
+        c = colors.get(fname, "#6D28D9")
+        # Cap typhoon visual spike at 260 mm for readability with hover showing raw value
+        wd_rel = (g["water_depth"].clip(upper=260) - 100.0) / 10.0
+        fig.add_trace(go.Scatter(
+            x=g["log_time"], y=wd_rel, mode="lines", name=f"{fname} 水位 (cm)",
+            line=dict(color=c, width=2),
+            customdata=g["water_depth"],
+            hovertemplate="%{x|%m/%d %H:%M}<br>相對土面：%{y:.1f} cm (原始 %{customdata:.0f} mm)<extra></extra>",
+        ), row=1, col=1)
+
+        fig.add_trace(go.Scatter(
+            x=g["log_time"], y=g["soil_conductivity"], mode="lines", name=f"{fname} EC (mS/cm)",
+            line=dict(color=c, width=1.8, dash="dot"),
+            hovertemplate="%{x|%m/%d %H:%M}<br>EC：%{y:.3f} mS/cm<extra></extra>",
+        ), row=2, col=1)
+
+    fig.add_hline(y=0, line_dash="dash", line_color="#78350F", row=1, col=1)
+    fig.add_vrect(x0="2026-09-24", x1="2026-10-01", fillcolor="rgba(59, 130, 246, 0.08)", line_width=0, annotation_text="9 月傳統淹水期", row=1, col=1)
+    fig.add_vrect(x0="2026-10-23 12:00", x1="2026-10-24 23:00", fillcolor="rgba(239, 68, 68, 0.12)", line_width=0, annotation_text="颱風干擾", row=1, col=1)
+    fig.add_vrect(x0="2026-10-25", x1="2026-10-31", fillcolor="rgba(245, 158, 11, 0.10)", line_width=0, annotation_text="乾裂加速＋觸底盲區", row=1, col=1)
+
+    fig.update_yaxes(title_text="相對土面水位 (cm)", row=1, col=1)
+    fig.update_yaxes(title_text="EC (mS/cm)", row=2, col=1)
+    fig.update_layout(
+        height=520,
+        margin=dict(l=45, r=20, t=45, b=35),
+        legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="right", x=1),
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def plot_ablation_bar(ablation_df: pd.DataFrame) -> go.Figure:
+    """Goal 3 sensor ablation chart showing Adj R² retention vs Max VIF drop."""
+    fig = make_subplots(specs=[[{"secondary_y": True}]])
+    colors = ["#64748B", "#64748B", "#64748B", "#0EA5E9", "#16A34A", "#DC2626"]
+    fig.add_trace(
+        go.Bar(
+            x=ablation_df["模型配置"],
+            y=ablation_df["Adj R²"],
+            name="調整後決定係數 Adj R²",
+            marker_color=colors[: len(ablation_df)],
+            text=[f"{v:.3f}" for v in ablation_df["Adj R²"]],
+            textposition="outside",
+        ),
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=ablation_df["模型配置"],
+            y=ablation_df["Max VIF"],
+            name="最大共線性指標 Max VIF",
+            mode="lines+markers",
+            line=dict(color="#EA580C", width=2.5),
+            marker=dict(size=8),
+        ),
+        secondary_y=True,
+    )
+    fig.update_yaxes(title_text="Adj R²（越高越精準）", range=[0.5, 0.85], secondary_y=False)
+    fig.update_yaxes(title_text="Max VIF（< 5 為佳）", secondary_y=True)
+    fig.update_layout(
+        title="感測器逐步刪減消融實驗：證實「水位計 + EC」為最佳性價比核心",
+        xaxis_tickangle=-18,
+        height=390,
+        margin=dict(l=45, r=45, t=50, b=95),
+        legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="right", x=1),
+        plot_bgcolor="white",
+    )
+    return fig
+
+
+def plot_war_room_trend(trend_df: pd.DataFrame) -> go.Figure:
+    """Upgraded interactive GAS Tab 2 multi-parameter historical trend (09/24 - 11/20)."""
+    fig = make_subplots(
+        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.10,
+        row_heights=[0.55, 0.45],
+        subplot_titles=("全期田間水位演變（相對土面 cm）", "電導度 EC、酸鹼度 pH 與水溫／表溫同步演變"),
+        specs=[[{"secondary_y": False}], [{"secondary_y": True}]],
+    )
+
+    fig.add_trace(go.Scatter(
+        x=trend_df["date"], y=trend_df["water_cm"], mode="lines+markers",
+        name="田間水位 (cm)", line=dict(color="#0284C7", width=3), marker=dict(size=7),
+        customdata=trend_df["event"],
+        hovertemplate="%{x}<br>水位：%{y:+.1f} cm<br>事件：%{customdata}<extra></extra>",
+    ), row=1, col=1)
+    fig.add_hline(y=0, line_dash="dash", line_color="#78350F", annotation_text="土面基準 0.0 cm", row=1, col=1)
+    fig.add_hline(y=-5, line_dash="dot", line_color="#EA580C", annotation_text="AWD 建議補水 (-5 cm)", row=1, col=1)
+
+    fig.add_trace(go.Scatter(
+        x=trend_df["date"], y=trend_df["ec"], mode="lines+markers",
+        name="電導度 EC (dS/m)", line=dict(color="#16A34A", width=2.2),
+        hovertemplate="%{x}<br>EC：%{y:.2f} dS/m<extra></extra>",
+    ), row=2, col=1, secondary_y=False)
+
+    fig.add_trace(go.Scatter(
+        x=trend_df["date"], y=trend_df["ph"], mode="lines+markers",
+        name="酸鹼度 pH", line=dict(color="#9333EA", width=2, dash="dot"),
+        hovertemplate="%{x}<br>pH：%{y:.1f}<extra></extra>",
+    ), row=2, col=1, secondary_y=True)
+
+    fig.add_trace(go.Scatter(
+        x=trend_df["date"], y=trend_df["temp"], mode="lines+markers",
+        name="水溫／表溫 (°C)", line=dict(color="#EA580C", width=2, dash="dash"),
+        hovertemplate="%{x}<br>溫度：%{y:.1f} °C<extra></extra>",
+    ), row=2, col=1, secondary_y=True)
+
+    fig.update_yaxes(title_text="水位 (cm)", range=[-9, 13], row=1, col=1)
+    fig.update_yaxes(title_text="EC (dS/m)", range=[0.08, 0.45], row=2, col=1, secondary_y=False)
+    fig.update_yaxes(title_text="pH / 溫度 (°C)", row=2, col=1, secondary_y=True)
+    fig.update_layout(
+        height=520,
+        margin=dict(l=45, r=45, t=45, b=35),
+        legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="right", x=1),
+        plot_bgcolor="white",
+    )
+    return fig

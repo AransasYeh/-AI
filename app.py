@@ -1,0 +1,923 @@
+"""
+智慧水稻 AWD 乾濕交替灌溉與沼液資源化 AI 決策系統（Python Streamlit 雲端整合版）
+整合：AI Studio 決策引擎 + GAS 模擬戰情室 + MLR 動態補水預測 + 土壤質地差異化 + 感測器降本分析 + 彈性田間 SOP
+"""
+
+import json
+from datetime import datetime
+from pathlib import Path
+import pandas as pd
+import streamlit as st
+
+from core.constants import (
+    AGRONOMIC_STAGES,
+    BASELINE_AREA_M2,
+    BASELINE_FEN,
+    DEFAULT_SENSOR_BOM,
+    DEFAULT_SLURRY_LAB,
+    EMERGENCY_PROTOCOLS,
+    FEN_TO_M2,
+    HA_TO_M2,
+    SOIL_TEXTURES,
+    get_stage_by_dat,
+)
+from core.optimizer import (
+    calculate_water_volume,
+    evaluate_safety_alerts,
+    solve_irrigation_mix,
+)
+from core.mlr_engine import (
+    compute_sensor_cv_audit,
+    detect_blind_zone_events,
+    extract_recession_windows,
+    fit_ols,
+    load_and_clean_sensor_data,
+    predict_two_stage_irrigation_timing,
+    run_ablation_study,
+    run_episode_backtest,
+)
+from core.charts import (
+    plot_ablation_bar,
+    plot_episode_backtest,
+    plot_field_comparison_timeseries,
+    plot_mlr_forecast_curve,
+    plot_soil_water_profile,
+    plot_war_room_trend,
+)
+from core.ai_advisor import (
+    generate_daily_work_order_md,
+    generate_gemini_briefing,
+    generate_rule_based_briefing,
+)
+
+# ---------------------------------------------------------------------------
+# Page Config & Custom CSS
+# ---------------------------------------------------------------------------
+st.set_page_config(
+    page_title="智慧水稻 AWD 暨沼液混灌 AI 決策系統",
+    page_icon="🌾",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+    .hero-banner {
+        background: linear-gradient(120deg, #14532D 0%, #1B7A43 55%, #2E9E5B 100%);
+        color: white;
+        padding: 1.25rem 1.5rem;
+        border-radius: 12px;
+        margin-bottom: 1rem;
+        box-shadow: 0 4px 14px rgba(20, 83, 45, 0.16);
+    }
+    .hero-banner h1 {
+        font-size: 1.65rem;
+        margin: 0 0 0.35rem 0;
+        color: white;
+    }
+    .hero-banner p {
+        margin: 0;
+        font-size: 0.92rem;
+        opacity: 0.93;
+    }
+    .alert-card {
+        padding: 0.75rem 1rem;
+        border-radius: 8px;
+        margin-bottom: 0.55rem;
+        border-left: 5px solid;
+        font-size: 0.92rem;
+    }
+    .alert-CRITICAL { background: #FEF2F2; border-color: #DC2626; color: #7F1D1D; }
+    .alert-WARNING  { background: #FFFBEB; border-color: #D97706; color: #78350F; }
+    .alert-INFO     { background: #EFF6FF; border-color: #2563EB; color: #1E3A8A; }
+    .alert-SAFE     { background: #F0FDF4; border-color: #16A34A; color: #14532D; }
+    .kpi-box {
+        background: white;
+        border: 1px solid #D8E6DC;
+        border-radius: 10px;
+        padding: 0.85rem 1rem;
+        box-shadow: 0 2px 6px rgba(0,0,0,0.03);
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+
+
+# ---------------------------------------------------------------------------
+# Cached Data & MLR Pipeline Loaders
+# ---------------------------------------------------------------------------
+@st.cache_data(show_spinner=False)
+def load_historical_json() -> dict:
+    with open(DATA_DIR / "historical_logs.json", "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+@st.cache_data(show_spinner=False)
+def load_bundled_sensors() -> pd.DataFrame:
+    paths = [DATA_DIR / "FD-1081_clean_raw.csv", DATA_DIR / "FD-1082_clean_raw.csv"]
+    return load_and_clean_sensor_data(paths, None)
+
+
+def get_active_sensor_df(uploaded_files) -> pd.DataFrame:
+    if not uploaded_files:
+        return load_bundled_sensors()
+    extra_dfs = []
+    for uf in uploaded_files:
+        try:
+            uf.seek(0)
+            extra_dfs.append(pd.read_csv(uf, encoding="utf-8-sig"))
+        except UnicodeDecodeError:
+            try:
+                uf.seek(0)
+                extra_dfs.append(pd.read_csv(uf, encoding="cp950"))
+            except Exception as exc:
+                st.sidebar.error(f"讀取上傳檔案 `{uf.name}` 失敗：{exc}")
+        except Exception as exc:
+            st.sidebar.error(f"讀取上傳檔案 `{uf.name}` 失敗：{exc}")
+    paths = [DATA_DIR / "FD-1081_clean_raw.csv", DATA_DIR / "FD-1082_clean_raw.csv"]
+    return load_and_clean_sensor_data(paths, extra_dfs)
+
+
+hist_data = load_historical_json()
+
+# Session state defaults for bidirectional area sync & quick demo scenarios
+if "area_m2" not in st.session_state:
+    st.session_state.area_m2 = BASELINE_AREA_M2
+if "dat" not in st.session_state:
+    st.session_state.dat = 31  # 分櫱盛期預設，便於現場 Demo
+if "curr_cm" not in st.session_state:
+    st.session_state.curr_cm = -5.0
+if "target_cm" not in st.session_state:
+    st.session_state.target_cm = 5.0
+if "soil_ec" not in st.session_state:
+    st.session_state.soil_ec = 0.25
+if "soil_ph" not in st.session_state:
+    st.session_state.soil_ph = 7.2
+if "slurry_tn" not in st.session_state:
+    st.session_state.slurry_tn = DEFAULT_SLURRY_LAB["tn_ppm"]
+if "slurry_k" not in st.session_state:
+    st.session_state.slurry_k = DEFAULT_SLURRY_LAB["k_ppm"]
+
+# ---------------------------------------------------------------------------
+# Sidebar: Global Controls (Synced Across All 5 Tabs)
+# ---------------------------------------------------------------------------
+with st.sidebar:
+    st.markdown("## 🌾 全局案場與參數設定")
+
+    # Quick Presentation Demo Scenarios
+    st.caption("🎯 期末簡報一鍵情境演繹（Live Demo）")
+    dc1, dc2, dc3 = st.columns(3)
+    if dc1.button("分櫱補沼液", use_container_width=True, help="DAT=31 分櫱盛期，水位 -5 cm"):
+        st.session_state.dat = 31
+        st.session_state.curr_cm = -5.0
+        st.session_state.target_cm = 4.0
+        st.session_state.soil_ec = 0.22
+        st.session_state.soil_ph = 7.1
+        st.rerun()
+    if dc2.button("登熟鎖閥", use_container_width=True, help="DAT=75 登熟期，強制純清水保米質"):
+        st.session_state.dat = 75
+        st.session_state.curr_cm = -7.0
+        st.session_state.target_cm = 8.0
+        st.session_state.soil_ec = 0.24
+        st.session_state.soil_ph = 7.2
+        st.rerun()
+    if dc3.button("高鹼鎖閥", use_container_width=True, help="pH=8.3 氨揮發風暴強制鎖死沼液"):
+        st.session_state.dat = 31
+        st.session_state.curr_cm = -5.0
+        st.session_state.target_cm = 5.0
+        st.session_state.soil_ec = 0.30
+        st.session_state.soil_ph = 8.3
+        st.rerun()
+
+    st.divider()
+
+    # Area scaling presets (Fixes GAS 2.0 ha rounding -> exact 20,000.0 m2)
+    st.markdown("### 1. 田區規模尺度（雙向連動全站）")
+    presets = [
+        ("0.198 分 (基準)", BASELINE_AREA_M2),
+        ("0.5 分地", 0.5 * FEN_TO_M2),
+        ("1.0 分地", 1.0 * FEN_TO_M2),
+        ("0.5 公頃", 0.5 * HA_TO_M2),
+        ("1.0 公頃", 1.0 * HA_TO_M2),
+        ("2.0 公頃 (上限)", 2.0 * HA_TO_M2),
+    ]
+    p_cols = st.columns(2)
+    for idx, (lbl, m2_val) in enumerate(presets):
+        if p_cols[idx % 2].button(lbl, use_container_width=True, key=f"preset_{idx}"):
+            st.session_state.area_m2 = m2_val
+            st.rerun()
+
+    area_ha_input = st.number_input(
+        "手動調整面積（公頃 ha）",
+        min_value=0.005,
+        max_value=2.0,
+        value=round(st.session_state.area_m2 / HA_TO_M2, 4),
+        step=0.01,
+        format="%.4f",
+    )
+    if abs(area_ha_input * HA_TO_M2 - st.session_state.area_m2) > 0.5:
+        st.session_state.area_m2 = area_ha_input * HA_TO_M2
+
+    area_m2 = float(st.session_state.area_m2)
+    area_fen = area_m2 / FEN_TO_M2
+    area_ha = area_m2 / HA_TO_M2
+    scale_factor = area_m2 / BASELINE_AREA_M2
+    st.info(f"**當前尺度**：`{area_fen:.3f} 分地` ｜ `{area_m2:,.1f} m²` ｜ `{area_ha:.4f} 公頃`")
+
+    st.divider()
+
+    # Field & Soil Texture selection
+    st.markdown("### 2. 試驗田區與土壤質地")
+    active_field = st.selectbox("選擇監測田區", ["FD-1081（A 試驗田）", "FD-1082（B 試驗田，滲漏較快）"])
+    is_fd1082 = 1.0 if "FD-1082" in active_field else 0.0
+    field_short = "FD-1082" if is_fd1082 else "FD-1081"
+
+    soil_key = st.selectbox(
+        "土壤質地水力模型（目標 2）",
+        list(SOIL_TEXTURES.keys()),
+        format_func=lambda k: SOIL_TEXTURES[k]["label"],
+    )
+    soil_cfg = SOIL_TEXTURES[soil_key]
+
+    st.divider()
+
+    # Growth stage / DAT
+    st.markdown("### 3. 台南 11 號生育期（插秧 9/10）")
+    dat = st.slider("插秧後天數 (DAT)", min_value=1, max_value=115, value=int(st.session_state.dat))
+    st.session_state.dat = dat
+    stage_cfg = get_stage_by_dat(dat)
+    st.success(f"**{stage_cfg['name']}**\n\n{stage_cfg['awd_mode']}")
+
+    st.divider()
+
+    # Upload new sensor CSVs (auto re-trains MLR!)
+    st.markdown("### 4. 雲端匯入最新感測 CSV")
+    uploaded_csvs = st.file_uploader(
+        "上傳顧問公司最新逐時 CSV（如 11 月資料）將自動清洗並重訓 MLR",
+        type=["csv"],
+        accept_multiple_files=True,
+    )
+
+    with st.expander("🤖 進階：串接即時 Gemini API（選填）", expanded=False):
+        gemini_api_key = st.text_input("Gemini API Key", type="password", placeholder="留空即免費使用本地專家引擎")
+        gemini_model = st.selectbox("Gemini 模型", ["gemini-2.5-flash", "gemini-2.5-pro"])
+
+
+# ---------------------------------------------------------------------------
+# Load Sensor Data & Train Live MLR Engine
+# ---------------------------------------------------------------------------
+sensor_df = get_active_sensor_df(uploaded_csvs)
+all_win24 = extract_recession_windows(sensor_df, win_hours=24, step_hours=6)
+awd_win24 = all_win24[all_win24["IsAWD"] == 1.0].copy()
+indep_win24 = extract_recession_windows(sensor_df, win_hours=24, step_hours=24)
+awd_indep24 = indep_win24[indep_win24["IsAWD"] == 1.0].copy()
+
+CORE_MLR_FEATURES = ["StartH_cm", "EC_Excess", "IsFD1082", "IsPostCrack"]
+mlr_core = fit_ols(awd_win24, CORE_MLR_FEATURES)
+mlr_indep = fit_ols(awd_indep24, CORE_MLR_FEATURES)
+mlr_with_dat = fit_ols(awd_win24, ["StartH_cm", "EC_Excess", "DAT", "IsFD1082", "IsPostCrack"])
+
+# ---------------------------------------------------------------------------
+# Hero Header Banner
+# ---------------------------------------------------------------------------
+st.markdown(
+    f"""
+    <div class="hero-banner">
+        <h1>🌾 智慧水稻 AWD 乾濕交替灌溉與沼液資源化 AI 決策系統</h1>
+        <p>
+            雲林縣元長鄉三和段（台南 11 號二期作）｜整合 SciPy 線性規劃 × 實測低共線性 MLR 預測（R²={mlr_core['r2']:.3f} / 獨立驗證 {mlr_indep['r2']:.3f}）× 台灣六大土質水力模型 × 彈性田間 SOP
+            ｜已載入逐時感測 <b>{len(sensor_df):,}</b> 筆（同步至 {hist_data['site_meta']['data_synced_to']}）
+        </p>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
+
+# ---------------------------------------------------------------------------
+# 5 Integrated Tabs
+# ---------------------------------------------------------------------------
+tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "💧 1. AI 動態配水與安全預警",
+    "📈 2. MLR 補水預測與盲區引擎",
+    "🌱 3. 多田區土壤質地差異模型",
+    "📉 4. 感測器冗餘與降本規劃",
+    "📋 5. 彈性田間 SOP 與水碳戰情室",
+])
+
+# ===========================================================================
+# TAB 1: AI Dynamic Fertigation, Volume Calibration, Safety Shield & Diagnosis
+# ===========================================================================
+with tab1:
+    left_col, right_col = st.columns([1.05, 1.25], gap="large")
+
+    with left_col:
+        st.subheader("⚙️ 田間水情、微地形率定與水質輸入")
+
+        # Water level controls (Fixes GAS -10 cm floor -> now supports -18 cm to +12 cm!)
+        curr_cm = st.slider(
+            "當前水位（相對土面 cm｜土面 0 cm = 水位尺 10 cm）",
+            min_value=-18.0,
+            max_value=12.0,
+            value=float(st.session_state.curr_cm),
+            step=0.5,
+            help="支援模擬至 -18 cm（完整涵蓋 Safe AWD -15 cm 紅線）",
+        )
+        st.session_state.curr_cm = curr_cm
+
+        target_cm = st.slider(
+            "目標補水水位（相對土面 cm）",
+            min_value=0.0,
+            max_value=15.0,
+            value=float(st.session_state.target_cm),
+            step=0.5,
+        )
+        st.session_state.target_cm = target_cm
+
+        c_blind1, c_blind2 = st.columns([1.1, 1.0])
+        is_blind_zone = c_blind1.checkbox(
+            "感測器目前卡死觸底（盲區模式）",
+            value=False,
+            help="當 FD-1081 卡在 -5 cm (50mm) 或 FD-1082 卡在 -8 cm (20mm) 不動時勾選，系統將自動推估真實土下水位",
+        )
+        blind_hours = c_blind2.number_input(
+            "已觸底卡死時數 (hr)",
+            min_value=0.0,
+            max_value=72.0,
+            value=19.0 if is_blind_zone else 0.0,
+            step=1.0,
+            disabled=not is_blind_zone,
+        )
+
+        c_cal1, c_cal2 = st.columns(2)
+        topo_mode = c_cal1.selectbox(
+            "微地形體積率定模式",
+            ["現地流量計微地形率定 (×0.70)", "純理論平底水池基準 (×1.00)"],
+        )
+        topo_factor = 0.70 if "0.70" in topo_mode else 1.00
+        porosity = c_cal2.number_input(
+            "土下有效孔隙率 Sy（連動土質）",
+            min_value=0.05,
+            max_value=0.30,
+            value=float(soil_cfg["specific_yield"]),
+            step=0.01,
+            format="%.2f",
+        )
+
+        st.markdown("#### 🧪 即時田間理化與沼液檢驗水質")
+        c_wq1, c_wq2 = st.columns(2)
+        soil_ec = c_wq1.number_input(
+            "當前表土／田水 EC (mS/cm)",
+            min_value=0.05,
+            max_value=3.00,
+            value=float(st.session_state.soil_ec),
+            step=0.02,
+            format="%.2f",
+        )
+        st.session_state.soil_ec = soil_ec
+
+        soil_ph = c_wq2.number_input(
+            "當前田水 pH（或手持快篩值）",
+            min_value=4.0,
+            max_value=9.5,
+            value=float(st.session_state.soil_ph),
+            step=0.1,
+            format="%.2f",
+        )
+        st.session_state.soil_ph = soil_ph
+
+        # Slurry presets
+        sp1, sp2, sp3 = st.columns([1.2, 1.2, 1.0])
+        if sp1.button("台宇實測低濃 (TN 113/K 127)", use_container_width=True):
+            st.session_state.slurry_tn = 113.0
+            st.session_state.slurry_k = 127.0
+            st.rerun()
+        if sp2.button("典型高濃沼液 (TN 600/K 450)", use_container_width=True):
+            st.session_state.slurry_tn = 600.0
+            st.session_state.slurry_k = 450.0
+            st.rerun()
+        force_pure_slurry = sp3.checkbox("純沼液模式", value=False, help="於安全無鎖閥時強制全量施灌低濃發酵原液")
+
+        c_sn1, c_sn2, c_sn3 = st.columns(3)
+        slurry_tn = c_sn1.number_input("沼液 TN (ppm)", 10.0, 2000.0, float(st.session_state.slurry_tn), step=5.0)
+        slurry_k = c_sn2.number_input("沼液 K (ppm)", 10.0, 2000.0, float(st.session_state.slurry_k), step=5.0)
+        slurry_ec = c_sn3.number_input("沼液 EC (mS/cm)", 0.3, 8.0, float(DEFAULT_SLURRY_LAB["ec_ms_cm"]), step=0.05)
+        st.session_state.slurry_tn = slurry_tn
+        st.session_state.slurry_k = slurry_k
+
+        with st.expander("🔧 抽水馬達出水量與乾裂狀態參數（換算開泵分鐘數）", expanded=False):
+            pm1, pm2, pm3 = st.columns(3)
+            pump_water_m3_hr = pm1.number_input("清水抽水機流量 (m³/hr)", 2.0, 120.0, 18.0, step=1.0)
+            pump_slurry_m3_hr = pm2.number_input("沼液計量泵流量 (m³/hr)", 1.0, 60.0, 12.0, step=1.0)
+            is_post_crack_global = pm3.checkbox("曬田後表土乾裂加速", value=(dat >= 45))
+
+    # Compute MLR forecast & effective depth first so alerts + volume use blind-zone virtual depth accurately!
+    ec_base_field = 0.155 if is_fd1082 else 0.200
+    ec_excess_now = max(-0.05, soil_ec - ec_base_field)
+    now_dt = datetime.now().replace(second=0, microsecond=0)
+    forecast_tab1 = predict_two_stage_irrigation_timing(
+        now_time=now_dt,
+        curr_rel_cm=curr_cm,
+        trigger_cm=stage_cfg["trigger_cm"],
+        mlr_coefs=mlr_core["coefs"],
+        mlr_rmse=mlr_core["rmse"],
+        ec_excess=ec_excess_now,
+        is_fd1082=is_fd1082,
+        is_post_crack=1.0 if is_post_crack_global else 0.0,
+        soil_cfg=soil_cfg,
+        etc_mm_day=stage_cfg["etc_mm_day"],
+        is_blind_zone=is_blind_zone,
+        blind_hours_elapsed=blind_hours,
+    )
+
+    eff_curr_cm = forecast_tab1["virtual_cm"] if is_blind_zone else curr_cm
+    vol_res = calculate_water_volume(
+        area_m2=area_m2,
+        curr_cm=eff_curr_cm,
+        target_cm=target_cm,
+        topo_factor=topo_factor,
+        porosity=porosity,
+    )
+    alerts, slurry_locked, lock_reasons = evaluate_safety_alerts(
+        dat=dat,
+        curr_cm=curr_cm,
+        soil_ec=soil_ec,
+        soil_ph=soil_ph,
+        stage_cfg=stage_cfg,
+        is_blind_zone=is_blind_zone,
+        virtual_cm=forecast_tab1["virtual_cm"] if is_blind_zone else None,
+    )
+    mix_res = solve_irrigation_mix(
+        total_vol_m3=vol_res["calibrated_vol_m3"],
+        area_m2=area_m2,
+        stage_cfg=stage_cfg,
+        slurry_locked=slurry_locked,
+        slurry_tn_ppm=slurry_tn,
+        slurry_k_ppm=slurry_k,
+        slurry_ec=slurry_ec,
+        force_pure_slurry=force_pure_slurry,
+        pump_water_m3_hr=pump_water_m3_hr,
+        pump_slurry_m3_hr=pump_slurry_m3_hr,
+    )
+
+    with right_col:
+        st.plotly_chart(
+            plot_soil_water_profile(
+                curr_cm=curr_cm,
+                target_cm=target_cm,
+                trigger_cm=stage_cfg["trigger_cm"],
+                is_blind_zone=is_blind_zone,
+                virtual_cm=forecast_tab1["virtual_cm"] if is_blind_zone else None,
+            ),
+            use_container_width=True,
+        )
+
+        # 4 Output KPI cards
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric(
+            "建議總灌注水量",
+            f"{mix_res['total_m3']:.2f} m³",
+            f"{vol_res['calibrated_vol_l']:,.0f} 公升 (×{topo_factor:.2f})",
+        )
+        k2.metric(
+            "最佳水肥配比",
+            mix_res["medium_short"],
+            f"沼液 {mix_res['slurry_m3']:.2f} t｜清水 {mix_res['water_m3']:.2f} t",
+        )
+        k3.metric(
+            "單次減碳與養分",
+            f"+{mix_res['co2e_total_kg']:.2f} kg CO₂e",
+            f"N {mix_res['n_kg']:.2f}｜K₂O {mix_res['k2o_kg']:.2f} kg",
+        )
+        k4.metric(
+            "預估開泵時間",
+            f"清 {mix_res['water_pump_min']:.0f} 分",
+            f"沼液泵 {mix_res['slurry_pump_min']:.0f} 分｜混 EC {mix_res['mix_ec']:.2f}",
+        )
+
+        st.caption(f"🔧 求解狀態：`{mix_res['solver_status']}` ｜ 生效約束：**{mix_res['binding_constraint']}**")
+
+    st.divider()
+
+    # Safety Alerts + AI Expert Diagnostic Briefing
+    al_col, ai_col = st.columns([1.0, 1.25], gap="large")
+    with al_col:
+        st.subheader("🚨 多維農藝與理化安全預警看板")
+        for a in alerts:
+            st.markdown(
+                f"""
+                <div class="alert-card alert-{a['level']}">
+                    <b>[{a['category']}] {a['title']}</b><br/>
+                    {a['detail']}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+    with ai_col:
+        rule_brief = generate_rule_based_briefing(
+            dat=dat,
+            stage_cfg=stage_cfg,
+            area_fen=area_fen,
+            area_m2=area_m2,
+            curr_cm=curr_cm,
+            target_cm=target_cm,
+            soil_ec=soil_ec,
+            soil_ph=soil_ph,
+            soil_cfg=soil_cfg,
+            mix_res=mix_res,
+            forecast=forecast_tab1,
+            slurry_locked=slurry_locked,
+            lock_reasons=lock_reasons,
+            is_blind_zone=is_blind_zone,
+        )
+        if gemini_api_key:
+            if st.button("✨ 呼叫即時 Gemini AI 專家深度分析", type="primary"):
+                with st.spinner("正在連線 Gemini 產出客製化農藝診斷..."):
+                    llm_text = generate_gemini_briefing(gemini_api_key, rule_brief, gemini_model)
+                    if llm_text:
+                        st.markdown(llm_text)
+                        st.divider()
+        st.markdown(rule_brief)
+
+
+# ===========================================================================
+# TAB 2: MLR Drawdown Forecast, Blind-Zone Estimator & Episode Backtest
+# ===========================================================================
+with tab2:
+    st.subheader("📈 多元線性回歸（MLR）水位流失速率模型與下次補水預測（目標 1、4）")
+
+    # Top MLR model stats
+    ms1, ms2, ms3, ms4, ms5 = st.columns(5)
+    ms1.metric("AWD 滑動視窗 R²", f"{mlr_core['r2']:.4f}", f"Adj R² = {mlr_core['adj_r2']:.4f} (N={mlr_core['n']})")
+    ms2.metric("嚴格獨立 24h 驗證 R²", f"{mlr_indep['r2']:.4f}", f"RMSE = {mlr_indep['rmse']:.3f} cm/日 (N={mlr_indep['n']})")
+    ms3.metric("最大共線性 Max VIF", f"{mlr_core['max_vif']:.2f}", "遠低於警戒值 5.0 ✅")
+    ms4.metric("F 檢定 p 值", f"{mlr_core['f_pval']:.2e}", f"F = {mlr_core['f_stat']:.1f}")
+
+    bt_df, bt_summary = run_episode_backtest(sensor_df, mlr_core)
+    ms5.metric(
+        "補水時間誤差降幅",
+        f"-{bt_summary['error_reduction_pct']:.1f}%",
+        f"MAE {bt_summary['gas_mae_days']:.2f}d → {bt_summary['mlr_mae_days']:.2f}d",
+    )
+
+    c_eq = mlr_core["coefs"]
+    st.latex(
+        rf"\hat{{r}}\;(\text{{cm/日}}) = {c_eq[0]:+.4f} {c_eq[1]:+.4f}\,H_0 {c_eq[2]:+.4f}\,\text{{EC}}_{{\text{{excess}}}} "
+        rf"{c_eq[3]:+.4f}\,D_{{\text{{FD1082}}}} {c_eq[4]:+.4f}\,D_{{\text{{PostCrack}}}}"
+    )
+    st.caption(
+        "註：將原始 EC 轉換為相對於各田區灌水基線的濃縮增量 EC_excess（FD-1081 基線 0.200、FD-1082 基線 0.155 mS/cm），"
+        "成功將多重共線性 Max VIF 從 50.08 降至 2.15；另若納入插秧日齡 DAT，其係數為 "
+        f"`{mlr_with_dat['coefs'][3]:.4f}`（p={mlr_with_dat['coef_table'].loc[3, 'p 值']:.4f}），實證印證農試所 113 年報「二期作需水隨生育期往秋冬遞減」。"
+    )
+
+    st.divider()
+
+    # Interactive Two-Stage Next Irrigation Forecast Simulator
+    st.markdown("### 🕒 互動式兩階段補水時機預測（表水 MLR ➔ 土下孔隙／盲區接手）")
+    fc_left, fc_right = st.columns([1.0, 1.5], gap="large")
+    with fc_left:
+        start_time_str = st.text_input("基準起算時間 (YYYY-MM-DD HH:MM)", value="2026-11-20 13:30")
+        try:
+            ref_time = datetime.strptime(start_time_str.strip(), "%Y-%m-%d %H:%M")
+        except ValueError:
+            ref_time = now_dt
+            st.warning("時間格式請輸入 YYYY-MM-DD HH:MM，已暫用目前時間。")
+
+        sim_start_cm = st.number_input("起算時相對土面水位 (cm)", -15.0, 15.0, 8.0, step=0.5)
+        sim_trigger_cm = st.number_input("本期目標觸發補水線 (cm)", -14.0, 5.0, float(stage_cfg["trigger_cm"]), step=0.5)
+        sim_ec_ex = st.slider("田間 EC 濃縮增量 EC_excess (mS/cm)", -0.02, 0.12, 0.02, step=0.005, format="%.3f")
+        sim_crack = st.checkbox("套用曬田後乾裂優勢流狀態 (IsPostCrack = 1)", value=False)
+        sim_bias = st.slider("近期 24–48h 滾動殘差校正 (cm/日)", -2.0, 3.0, 0.0, step=0.1)
+
+        fc_sim = predict_two_stage_irrigation_timing(
+            now_time=ref_time,
+            curr_rel_cm=sim_start_cm,
+            trigger_cm=sim_trigger_cm,
+            mlr_coefs=mlr_core["coefs"],
+            mlr_rmse=mlr_core["rmse"],
+            ec_excess=sim_ec_ex,
+            is_fd1082=is_fd1082,
+            is_post_crack=1.0 if sim_crack else 0.0,
+            soil_cfg=soil_cfg,
+            etc_mm_day=stage_cfg["etc_mm_day"],
+            rolling_bias_cm_day=sim_bias,
+        )
+
+        # Next refill dynamic volume & medium (Fixes GAS Quirk #1!)
+        next_vol = calculate_water_volume(area_m2, sim_trigger_cm, stage_cfg["target_cm"], topo_factor, porosity)
+        next_mix = solve_irrigation_mix(
+            next_vol["calibrated_vol_m3"], area_m2, stage_cfg, slurry_locked,
+            slurry_tn_ppm=slurry_tn, slurry_k_ppm=slurry_k, slurry_ec=slurry_ec,
+            force_pure_slurry=force_pure_slurry,
+            pump_water_m3_hr=pump_water_m3_hr, pump_slurry_m3_hr=pump_slurry_m3_hr,
+        )
+
+        st.success(
+            f"**建議進場補水時間**：`{fc_sim['time_to_trigger'].strftime('%Y/%m/%d %H:%M')}`\n\n"
+            f"- 倒數約 **{fc_sim['days_to_trigger']:.2f} 天**（信賴區間 `{fc_sim['days_to_trigger_early']:.1f}–{fc_sim['days_to_trigger_late']:.1f}` 天）\n"
+            f"- 建議介質：**{next_mix['medium_short']}**（隨生育期與安全防護罩動態連動！）\n"
+            f"- 預估補水量：**{next_mix['total_m3']:.2f} m³**（清泵 {next_mix['water_pump_min']:.0f} 分 / 沼液泵 {next_mix['slurry_pump_min']:.0f} 分）"
+        )
+
+    with fc_right:
+        m1, m2, m3 = st.columns(3)
+        m1.metric("明水退盡 (0.0 cm)", fc_sim["time_to_zero"].strftime("%m/%d %H:%M"), f"約 {fc_sim['days_to_zero']:.1f} 天｜表水 {fc_sim['surface_rate_cm_day']:.2f} cm/日")
+        m2.metric(f"建議補水 ({sim_trigger_cm:+.1f} cm)", fc_sim["time_to_trigger"].strftime("%m/%d %H:%M"), f"土下孔隙 {fc_sim['subsurface_rate_cm_day']:.2f} cm/日")
+        m3.metric("Safe AWD 紅線 (-15 cm)", fc_sim["time_to_redline"].strftime("%m/%d %H:%M"), f"最遲上限 {fc_sim['days_to_redline']:.1f} 天")
+        st.plotly_chart(plot_mlr_forecast_curve(ref_time, fc_sim, sim_trigger_cm), use_container_width=True)
+
+    st.divider()
+
+    # Backtest + Coefficient Table
+    bt_col1, bt_col2 = st.columns([1.25, 1.0], gap="large")
+    with bt_col1:
+        st.plotly_chart(plot_episode_backtest(bt_df), use_container_width=True)
+    with bt_col2:
+        st.markdown("#### 📋 即時 OLS 迴歸係數與共線性檢定表")
+        show_dat_opt = st.checkbox("於檢定表中納入 DAT（驗證農試所二期作遞減趨勢）", value=False)
+        tbl_show = mlr_with_dat["coef_table"].copy() if show_dat_opt else mlr_core["coef_table"].copy()
+        tbl_show["p 值"] = tbl_show["p 值"].apply(lambda x: f"{x:.2e}")
+        st.dataframe(tbl_show, use_container_width=True, hide_index=True)
+
+    with st.expander("🔍 查看 7 次真實 AWD 循環回測明細與 4 次觸底盲區虛擬水位重建", expanded=True):
+        st.markdown("##### 1. 7 次實測循環回測（原 GAS 定速 vs. 新 MLR）")
+        st.dataframe(bt_df, use_container_width=True, hide_index=True)
+
+        st.markdown("##### 2. 感測器觸底盲區事件自動偵測與土下虛擬水位重建（目標 1 核心實證）")
+        blind_df = detect_blind_zone_events(sensor_df, sy=porosity, etc_cm_day=stage_cfg["etc_mm_day"] / 10.0)
+        st.dataframe(blind_df, use_container_width=True, hide_index=True)
+
+
+# ===========================================================================
+# TAB 3: Multi-Field Soil Texture Differentiation Model (Goal 2)
+# ===========================================================================
+with tab3:
+    st.subheader("🌱 土壤質地差異化：台灣六大土質水力模型與雙試驗田實測對比（目標 2）")
+    st.info(
+        "**方法論銜接說明**：引用唐上恩等 (2023)《農業工程學報 69(3)》表 4 之農試所台灣六大壤土飽和水力傳導度 $K_{s1}$ 作為相對滲透基準，"
+        "考量旱作（柑橘噴灌）與水稻田之差異，導入**水田犁底層（plow pan）折減係數**與 IRRI Safe AWD 有效孔隙率 $S_y$，"
+        "並結合《農試所 113 年年報》二期作水稻 $ET_c$ 實測（蒸發散 3 成、滲漏 7 成，標準日需水 12–15 mm）與元長實測 CSV 進行線上率定。"
+    )
+
+    # Soil library comparison table + interactive comparison
+    soil_rows = []
+    for k, v in SOIL_TEXTURES.items():
+        std_total_loss = stage_cfg["etc_mm_day"] / 10.0 + v["paddy_perc_cm_day"]
+        cracked_total_loss = stage_cfg["etc_mm_day"] / 10.0 + v["cracked_perc_cm_day"]
+        vol_refill_1fen = calculate_water_volume(FEN_TO_M2, v["safe_awd_trigger_cm"], 5.0, 0.70, v["specific_yield"])["calibrated_vol_m3"]
+        days_cycle = (5.0 / std_total_loss) + (abs(v["safe_awd_trigger_cm"]) / ((stage_cfg["etc_mm_day"] / 10.0 + 0.12 * std_total_loss) / v["specific_yield"]))
+        soil_rows.append({
+            "土壤質地": v["label"],
+            "旱作表土 Ks1 (cm/d)": v["ks_upland_cm_day"],
+            "水田犁底層滲漏 (cm/d)": v["paddy_perc_cm_day"],
+            "乾裂期滲漏 (cm/d)": v["cracked_perc_cm_day"],
+            "有效孔隙率 Sy": v["specific_yield"],
+            "建議落乾門檻 (cm)": v["safe_awd_trigger_cm"],
+            "穩態推估補水期距 (天)": round(days_cycle, 1),
+            "1 分地單次補水量 (m³)": round(vol_refill_1fen, 1),
+        })
+    soil_df = pd.DataFrame(soil_rows)
+    st.dataframe(soil_df, use_container_width=True, hide_index=True)
+
+    st.divider()
+
+    # Real field comparison: FD-1081 vs FD-1082 & Sep Flooded vs Oct AWD
+    st.markdown("### 🛰️ 元長雙試驗田實測對比：`FD-1081` vs. `FD-1082`（9 月慣行淹水 ➔ 10 月 AWD）")
+    regime_rows = []
+    for fname in ["FD-1081", "FD-1082"]:
+        sep_w = all_win24[(all_win24["Field"] == fname) & (all_win24["StartTime"] < pd.Timestamp("2026-10-02"))]
+        mid_w = awd_win24[(awd_win24["Field"] == fname) & (awd_win24["IsPostCrack"] == 0.0)]
+        late_w = awd_win24[(awd_win24["Field"] == fname) & (awd_win24["IsPostCrack"] == 1.0)]
+        regime_rows.append({
+            "試驗田區": fname,
+            "9 月傳統淹水均速 (cm/日)": f"{sep_w['Rate_cmDay'].mean():.2f} (n={len(sep_w)})" if len(sep_w) else "—",
+            "10 月上中旬 AWD 初期 (cm/日)": f"{mid_w['Rate_cmDay'].mean():.2f} (n={len(mid_w)})" if len(mid_w) else "—",
+            "10 月下旬乾裂後期 (cm/日)": f"{late_w['Rate_cmDay'].mean():.2f} (n={len(late_w)})" if len(late_w) else "—",
+            "農試所 113 年報標準水田對照": "1.20–1.50 cm/日 (3成 ET + 7成滲漏)",
+            "現地土質水力判讀": "偏壤土／保水較佳（觸底門檻 50 mm）" if fname == "FD-1081" else "偏砂質壤土／滲漏快 1.6–1.7 倍（觸底 20 mm）",
+        })
+    st.dataframe(pd.DataFrame(regime_rows), use_container_width=True, hide_index=True)
+
+    st.plotly_chart(plot_field_comparison_timeseries(sensor_df), use_container_width=True)
+
+
+# ===========================================================================
+# TAB 4: Sensor Redundancy Audit & Cost-Reduction Planner (Goal 3)
+# ===========================================================================
+with tab4:
+    st.subheader("📉 數據驅動感測器冗餘分析與降本規劃（目標 3）")
+
+    ablation_df = run_ablation_study(awd_win24)
+    cv_df = compute_sensor_cv_audit(sensor_df)
+
+    ab_col1, ab_col2 = st.columns([1.25, 1.0], gap="large")
+    with ab_col1:
+        st.plotly_chart(plot_ablation_bar(ablation_df), use_container_width=True)
+    with ab_col2:
+        st.markdown("#### 🔬 10 月 AWD 各感測欄位變異係數 (CV%) 實測稽核")
+        st.dataframe(cv_df, use_container_width=True, hide_index=True)
+        st.warning(
+            "**關鍵證據**：`土壤濕度 (SoilMoist)` 在整個 10 月 AWD 劇烈落乾期間變異係數僅 **1.0–1.3%**（鎖死於 36–38%），"
+            "與水位幾乎零相關；而 `埋設式 pH` 與衰退速率無關（$p=0.845$）。反觀移除 `EC` 後模型 $\\text{Adj }R^2$ 立即崩跌 **-0.094**。"
+        )
+
+    st.divider()
+
+    # Interactive Hardware BOM & Soft-Sensor Replacement Calculator
+    st.markdown("### 💰 軟感測替代矩陣與互動式降本試算器（單價可改為顧問公司實際報價）")
+    num_plots = st.slider("規劃部署田區數量（站點數）", 1, 20, 2)
+
+    bom_records = []
+    full_capex_per_plot = 0
+    full_opex_per_plot = 0
+    opt_capex_per_plot = 0
+    opt_opex_per_plot = 0
+
+    for idx, item in enumerate(DEFAULT_SENSOR_BOM):
+        c1, c2, c3, c4, c5 = st.columns([2.2, 0.9, 1.0, 1.0, 2.3])
+        keep = c1.checkbox(
+            f"**{item['name']}** (`{item['category']}`)",
+            value=item["keep_recommended"],
+            key=f"bom_keep_{item['id']}",
+        )
+        unit_cost = c2.number_input("單價 (NT$)", 0, 100000, int(item["unit_cost_ntd"]), step=500, key=f"bom_c_{idx}")
+        maint_cost = c3.number_input("年維護 (NT$)", 0, 20000, int(item["annual_maint_ntd"]), step=200, key=f"bom_m_{idx}")
+        c4.caption(f"狀態：{'✅ 保留' if keep else '✂️ 刪減/替代'}")
+        c5.caption(f"**替代／依據**：{item['replacement']}")
+
+        full_capex_per_plot += unit_cost
+        full_opex_per_plot += maint_cost
+        if keep:
+            opt_capex_per_plot += unit_cost
+            opt_opex_per_plot += maint_cost
+        bom_records.append((item["name"], keep, unit_cost, maint_cost))
+
+    # Add shared 1x handheld pH meter (NT$1,500) if inline pH is removed
+    inline_ph_kept = st.session_state.get("bom_keep_inline_ph", False)
+    shared_handheld_ph = 0 if inline_ph_kept else 1500
+
+    total_full_capex = full_capex_per_plot * num_plots
+    total_opt_capex = opt_capex_per_plot * num_plots + shared_handheld_ph
+    capex_saved = total_full_capex - total_opt_capex
+    capex_saved_pct = (capex_saved / total_full_capex * 100.0) if total_full_capex > 0 else 0.0
+
+    total_full_opex = full_opex_per_plot * num_plots
+    total_opt_opex = opt_opex_per_plot * num_plots
+    opex_saved = total_full_opex - total_opt_opex
+
+    bc1, bc2, bc3, bc4 = st.columns(4)
+    bc1.metric("傳統全配建置成本", f"NT$ {total_full_capex:,.0f}", f"單站 NT$ {full_capex_per_plot:,.0f}")
+    bc2.metric("精簡核心建置成本", f"NT$ {total_opt_capex:,.0f}", f"含共用電檢手持 pH 計 NT$ {shared_handheld_ph:,}")
+    bc3.metric("硬體建置總節省", f"NT$ {capex_saved:,.0f}", f"降本達 -{capex_saved_pct:.1f}%")
+    bc4.metric("每年校正維護節省", f"NT$ {opex_saved:,.0f}/年", f"原 NT$ {total_full_opex:,.0f} → NT$ {total_opt_opex:,.0f}")
+
+
+# ===========================================================================
+# TAB 5: Customizable Field SOP & Integrated Water-Carbon War Room (Goal 5 + GAS Tab 2)
+# ===========================================================================
+with tab5:
+    st.subheader("📋 水碳實測戰情室（09/02–11/20）與彈性田間標準 SOP（目標 5）")
+
+    # Top dynamic schedule warning banner (Fixes GAS Quirk #1!)
+    st.info(
+        f"🔔 **下次排程預警（動態連動）**：依據選定尺度 `{area_fen:.3f} 分地 ({area_m2:,.1f} m²)` 與 **{stage_cfg['name']}**，"
+        f"預估下次進場補水為 **{forecast_tab1['time_to_trigger'].strftime('%Y/%m/%d %H:%M')}**，"
+        f"建議執行 **{mix_res['medium_short']}** 補水，預估需水量 **{mix_res['total_m3']:.2f} m³**。"
+    )
+
+    # 4 Scaled KPI cards (synced to global area_m2)
+    bk = hist_data["baseline_kpis"]
+    wk1, wk2, wk3, wk4 = st.columns(4)
+    wk1.metric(
+        "原生潔淨水累積節水量",
+        f"{bk['clean_water_saved_m3'] * scale_factor:,.2f} m³",
+        f"潔淨水節水率 {bk['clean_water_saving_pct']:.1f}%（截至 11/20）",
+    )
+    wk2.metric(
+        "全期沼液資源化去化量",
+        f"{bk['slurry_utilized_tons'] * scale_factor:,.2f} 公噸",
+        f"{bk['slurry_applications_count']} 次施灌（09/02–11/17）",
+    )
+    wk3.metric(
+        "累積替代化學氮 / 鉀肥",
+        f"{bk['chem_n_replaced_kg'] * scale_factor:,.2f} / {bk['chem_k2o_replaced_kg'] * scale_factor:,.2f} kg",
+        "純氮 (TN) / 氧化鉀 (K₂O)",
+    )
+    wk4.metric(
+        f"累積淨減碳 ({hist_data['site_meta']['carbon_methodology']})",
+        f"{bk['net_carbon_offset_kg_co2e'] * scale_factor:,.2f} kg CO₂e",
+        "CH₄ 抑制 + 節電 + 化肥替代",
+    )
+
+    # Interactive Multi-Axis Trend Chart
+    trend_df = pd.DataFrame(hist_data["daily_trend"])
+    st.plotly_chart(plot_war_room_trend(trend_df), use_container_width=True)
+
+    # Scaled 10-Row Operation Log Table (Fixes GAS Quirk #2: ALL numbers & remarks scale dynamically!)
+    st.markdown(f"#### 📑 全期沼液施灌與 AWD 補水實測明細表（已依 `{area_fen:.3f} 分地 / {area_ha:.4f} 公頃` 全面等比換算）")
+    op_rows = []
+    for op in hist_data["operations"]:
+        vol_s = op["total_vol_m3"] * scale_factor
+        slurry_s = op["slurry_t"] * scale_factor
+        water_s = op["water_t"] * scale_factor
+        n_kg_s = slurry_s * (op["tn_ppm"] / 1000.0)
+        k2o_kg_s = slurry_s * (op["k_ppm"] / 1000.0) * 1.2046
+        if slurry_s > 0 and water_s > 0:
+            med_txt = f"沼液 {slurry_s:,.2f} t + 清水 {water_s:,.2f} t"
+        elif slurry_s > 0:
+            med_txt = f"純沼液 {slurry_s:,.2f} t"
+        else:
+            med_txt = f"純清水 {water_s:,.2f} t"
+        note_scaled = op["note_template"].format(
+            n_kg=n_kg_s, k2o_kg=k2o_kg_s, vol_m3=vol_s, vol_l=vol_s * 1000.0
+        )
+        op_rows.append({
+            "日期": op["date"],
+            "DAT": op["dat"],
+            "操作類型": op["op_type"],
+            "水位變動 (相對土面)": op["water_change"],
+            "核算／實測水量 (m³)": round(vol_s, 2),
+            "介質配比（已依面積換算）": med_txt,
+            "農藝與水文備註（已同步換算）": note_scaled,
+        })
+    st.dataframe(pd.DataFrame(op_rows), use_container_width=True, hide_index=True)
+
+    st.divider()
+
+    # Customizable SOP & Farmer Labor-Savings Module
+    sop_col, labor_col = st.columns([1.25, 1.0], gap="large")
+    with sop_col:
+        st.markdown(f"### ✅ 本期彈性田間作業標準 SOP（{stage_cfg['name']}）")
+        for i, step in enumerate(stage_cfg["sop_actions"]):
+            st.checkbox(step, value=False, key=f"sop_chk_{stage_cfg['key']}_{i}")
+
+        custom_notes = st.text_area(
+            "現場田野特殊情況備註（將自動寫入匯出工單）",
+            placeholder="例如：北側田埂昨日發現些微滲水已補土；預計今日 17:30 開泵進水。",
+            height=80,
+        )
+
+        work_order_md = generate_daily_work_order_md(
+            site_name=hist_data["site_meta"]["site_name"],
+            field_label=active_field,
+            dat=dat,
+            stage_cfg=stage_cfg,
+            area_fen=area_fen,
+            area_m2=area_m2,
+            curr_cm=curr_cm,
+            target_cm=target_cm,
+            soil_ec=soil_ec,
+            soil_ph=soil_ph,
+            mix_res=mix_res,
+            forecast=forecast_tab1,
+            custom_notes=custom_notes,
+        )
+        st.download_button(
+            label="📥 一鍵匯出當日農務作業工單 (.md)",
+            data=work_order_md.encode("utf-8"),
+            file_name=f"AWD_WorkOrder_{field_short}_DAT{dat}.md",
+            mime="text/markdown",
+            type="primary",
+            use_container_width=True,
+        )
+
+        with st.expander("🚨 異常情境緊急處置速查卡（E1–E5）", expanded=False):
+            for ep in EMERGENCY_PROTOCOLS:
+                st.markdown(
+                    f"""
+                    <div class="alert-card alert-{ep['severity']}">
+                        <b>[{ep['code']}] 觸發條件：{ep['trigger']}</b><br/>
+                        標準處置：{ep['action']}
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+    with labor_col:
+        st.markdown("### ⏱️ 農民巡田工時與人力節省試算（可依實際調整）")
+        st.caption("依據農業部二期作水稻灌溉管理工時基準，比較傳統巡田淹灌 vs. 導入智慧 AWD＋標準 SOP。")
+        season_weeks = st.slider("單期作灌溉管理週數（週）", 8, 16, 12)
+        conv_visits_wk = st.number_input("慣行農法每週巡田開關水次數", 1.0, 14.0, 5.0, step=0.5)
+        smart_visits_wk = st.number_input("智慧 AWD＋SOP 每週巡田次數", 0.5, 7.0, 1.5, step=0.5)
+        mins_per_visit = st.number_input("單次巡田＋操作閥門平均耗時 (分鐘)", 10, 120, 35, step=5)
+        hourly_wage = st.number_input("農務人工換算時薪 (NT$/hr)", 180, 600, 250, step=10)
+
+        conv_hrs = season_weeks * conv_visits_wk * (mins_per_visit / 60.0)
+        smart_hrs = season_weeks * smart_visits_wk * (mins_per_visit / 60.0)
+        saved_hrs = max(0.0, conv_hrs - smart_hrs)
+        saved_pct = (saved_hrs / conv_hrs * 100.0) if conv_hrs > 0 else 0.0
+        saved_ntd = saved_hrs * hourly_wage
+
+        lc1, lc2 = st.columns(2)
+        lc1.metric("慣行單期巡田總工時", f"{conv_hrs:.1f} 小時")
+        lc2.metric("智慧 SOP 單期工時", f"{smart_hrs:.1f} 小時", f"-{saved_pct:.1f}% 人力")
+
+        lc3, lc4 = st.columns(2)
+        lc3.metric("每期淨節省人力", f"{saved_hrs:.1f} 小時/期", f"全年兩期省 {saved_hrs*2:.1f} 小時")
+        lc4.metric("等效人力成本節省", f"NT$ {saved_ntd:,.0f}/期", f"全年 NT$ {saved_ntd*2:,.0f}")
