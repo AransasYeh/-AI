@@ -123,6 +123,73 @@ st.markdown(
         white-space: normal !important;
         line-height: 1.25 !important;
     }
+    /* Cover page & Overview card styling */
+    .cover-hero {
+        background: linear-gradient(135deg, #0F3D22 0%, #1B7A43 52%, #2E9E5B 100%);
+        color: white;
+        padding: 2.6rem 2.4rem;
+        border-radius: 18px;
+        margin-bottom: 1.5rem;
+        box-shadow: 0 12px 32px rgba(15, 61, 34, 0.22);
+    }
+    .cover-badge {
+        display: inline-block;
+        background: rgba(255, 255, 255, 0.18);
+        border: 1px solid rgba(255, 255, 255, 0.35);
+        padding: 0.28rem 0.85rem;
+        border-radius: 999px;
+        font-size: 0.85rem;
+        margin-bottom: 0.9rem;
+    }
+    .cover-hero h1 {
+        font-size: 2.25rem;
+        margin: 0 0 0.65rem 0;
+        color: white;
+        line-height: 1.25;
+    }
+    .cover-hero p {
+        font-size: 1.04rem;
+        opacity: 0.95;
+        margin: 0;
+        line-height: 1.6;
+    }
+    .ov-card {
+        background: white;
+        border: 1px solid #D5E5DA;
+        border-top: 4px solid #1B7A43;
+        border-radius: 12px;
+        padding: 1rem 1.15rem;
+        height: 100%;
+        box-shadow: 0 3px 10px rgba(20, 83, 45, 0.05);
+        margin-bottom: 0.75rem;
+    }
+    .ov-card h4 {
+        margin: 0 0 0.35rem 0;
+        font-size: 1.0rem;
+        color: #14532D;
+    }
+    .ov-card p {
+        margin: 0;
+        font-size: 0.88rem;
+        color: #334155;
+        line-height: 1.5;
+    }
+    .ov-stat-num {
+        font-size: 1.6rem;
+        font-weight: 700;
+        color: #14532D;
+        margin: 0.15rem 0;
+    }
+    .exec-banner {
+        padding: 1rem 1.25rem;
+        border-radius: 10px;
+        margin-bottom: 1rem;
+        border-left: 6px solid;
+        font-size: 0.98rem;
+    }
+    .exec-SAFE     { background: #F0FDF4; border-color: #16A34A; color: #14532D; }
+    .exec-WARNING  { background: #FFFBEB; border-color: #D97706; color: #78350F; }
+    .exec-CRITICAL { background: #FEF2F2; border-color: #DC2626; color: #7F1D1D; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -169,7 +236,9 @@ def get_active_sensor_df(uploaded_files) -> pd.DataFrame:
 
 hist_data = load_historical_json()
 
-# Session state defaults for bidirectional area sync & quick demo scenarios
+# Session state defaults for cover page, bidirectional area sync & quick demo scenarios
+if "entered_app" not in st.session_state:
+    st.session_state.entered_app = False
 if "area_m2" not in st.session_state:
     st.session_state.area_m2 = BASELINE_AREA_M2
 if "dat" not in st.session_state:
@@ -188,9 +257,156 @@ if "slurry_k" not in st.session_state:
     st.session_state.slurry_k = DEFAULT_SLURRY_LAB["k_ppm"]
 
 # ---------------------------------------------------------------------------
+# Landing Cover Page (Shown Before Entering Main Decision System)
+# ---------------------------------------------------------------------------
+if not st.session_state.entered_app:
+    st.markdown(
+        """
+        <style>
+        section[data-testid="stSidebar"] { display: none; }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f"""
+        <div class="cover-hero">
+            <div class="cover-badge">🌱 雲林縣元長鄉三和段示範案場 ｜ 台南 11 號水稻二期作 × 元民畜牧場沼液資源化</div>
+            <h1>智慧水稻 AWD 乾濕交替灌溉與<br/>沼液混灌 AI 決策系統</h1>
+            <p>
+                整合 <b>SciPy HiGHS 線性規劃水肥優化</b>、<b>實測低共線性多元線性回歸（MLR）補水預測</b>、
+                <b>表土／犁底層分層盲區推估</b>、<b>台灣六大土質水力模型</b>、<b>感測器降本消融分析</b> 與
+                <b>Qian et al. (2023) 淨溫室氣體核算</b>，協助農民與顧問團隊以最少感測硬體達成精準節水、安全消納沼液與減碳增效。
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Top CTA Button centered prominently
+    c_sp1, c_cta, c_sp2 = st.columns([1.2, 1.4, 1.2])
+    with c_cta:
+        if st.button("🚀 進入 AI 智慧決策系統（總覽儀表板）", type="primary", use_container_width=True):
+            st.session_state.entered_app = True
+            st.rerun()
+
+    st.markdown("<br/>", unsafe_allow_html=True)
+
+    # 4 Achievement Highlight Cards
+    h1, h2, h3, h4 = st.columns(4)
+    h1.markdown(
+        """
+        <div class="ov-card">
+            <h4>💧 潔淨水累積節水率</h4>
+            <div class="ov-stat-num">40.7%</div>
+            <p>示範田區截至 11/20 累計少抽地下水 67.60 m³，支持一鍵縮放至 2.0 公頃試算。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    h2.markdown(
+        """
+        <div class="ov-card">
+            <h4>📈 MLR 補水誤差降幅</h4>
+            <div class="ov-stat-num">-68.8%</div>
+            <p>相較原固定 3.0 cm/日模型，7 次 AWD 循環回測誤差由 2.80 天降至 0.87 天（獨立 R²=0.926）。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    h3.markdown(
+        """
+        <div class="ov-card">
+            <h4>📉 感測硬體精簡降本</h4>
+            <div class="ov-stat-num">~50%+</div>
+            <p>以消融實驗證實「水位計＋EC」為最小高性價比核心，剔除鈍化濕度與冗餘探頭。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    h4.markdown(
+        """
+        <div class="ov-card">
+            <h4>🌍 嚴謹淨減碳認證</h4>
+            <div class="ov-stat-num">39.58 kg+</div>
+            <p>結合 AL-TMS0001 與 Nature Reviews (Qian 2023)，完整計入 CH₄ 抑減並主動扣除 N₂O 增量。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown("### 🧭 系統六大核心模組預覽")
+    m_r1 = st.columns(3)
+    m_r1[0].markdown(
+        """
+        <div class="ov-card">
+            <h4>🏠 0. 案場總覽儀表板 (Overview)</h4>
+            <p>一眼掌握今日紅綠燈決策狀態、即時水位剖面、下次補水倒數與全期水碳實績。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    m_r1[1].markdown(
+        """
+        <div class="ov-card">
+            <h4>💧 1. AI 動態配水與安全預警</h4>
+            <p>三層土壤孔隙率水量核算、HiGHS 沼液最佳配比、EC/pH/Cu·Zn 安全鎖閥與開泵分鐘數。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    m_r1[2].markdown(
+        """
+        <div class="ov-card">
+            <h4>📈 2. MLR 補水預測與盲區引擎</h4>
+            <p>低共線性回歸散佈與殘差圖、兩階段消退曲線、7 次實測回測與感測器觸底盲區重建。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    m_r2 = st.columns(3)
+    m_r2[0].markdown(
+        """
+        <div class="ov-card">
+            <h4>🌱 3. 多田區土壤質地差異模型</h4>
+            <p>台灣六大土質水力參數庫（唐上恩等 2023＋農試所 113 年報）與雙試驗田實測對比。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    m_r2[1].markdown(
+        """
+        <div class="ov-card">
+            <h4>📉 4. 感測器冗餘與降本規劃</h4>
+            <p>實測 CV% 與逐步刪減消融圖、白話指標指南、軟感測替代矩陣與互動式 BOM 報價試算。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    m_r2[2].markdown(
+        """
+        <div class="ov-card">
+            <h4>📋 5. 彈性田間 SOP 與水碳戰情室</h4>
+            <p>全期 09/02–11/20 多參數趨勢、Qian (2023) 淨 GHG 核算、一鍵匯出農務工單與工時節省。</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.caption(
+        f"資料基準：雲林元長試驗田（同步至 {hist_data['site_meta']['data_synced_to']}）｜"
+        "支援電腦工程後台分析與手機田間巡田自適應瀏覽"
+    )
+    st.stop()
+
+# ---------------------------------------------------------------------------
 # Sidebar: Global Controls (Synced Across All 5 Tabs)
 # ---------------------------------------------------------------------------
 with st.sidebar:
+    if st.button("🏠 返回系統封面頁", use_container_width=True):
+        st.session_state.entered_app = False
+        st.rerun()
     st.markdown("## 🌾 全局案場與參數設定")
 
     # Quick Presentation Demo Scenarios (1 full-width button per row so sidebar text never truncates)
@@ -317,6 +533,7 @@ CORE_MLR_FEATURES = ["StartH_cm", "EC_Excess", "IsFD1082", "IsPostCrack"]
 mlr_core = fit_ols(awd_win24, CORE_MLR_FEATURES)
 mlr_indep = fit_ols(awd_indep24, CORE_MLR_FEATURES)
 mlr_with_dat = fit_ols(awd_win24, ["StartH_cm", "EC_Excess", "DAT", "IsFD1082", "IsPostCrack"])
+bt_df, bt_summary = run_episode_backtest(sensor_df, mlr_core)
 
 # ---------------------------------------------------------------------------
 # Hero Header Banner
@@ -335,9 +552,10 @@ st.markdown(
 )
 
 # ---------------------------------------------------------------------------
-# 5 Integrated Tabs
+# 6 Integrated Tabs (Tab 0 Overview appears visually first; Tab 1 computes live state first)
 # ---------------------------------------------------------------------------
-tab1, tab2, tab3, tab4, tab5 = st.tabs([
+tab0, tab1, tab2, tab3, tab4, tab5 = st.tabs([
+    "🏠 0. 案場總覽 (Overview)",
     "💧 1. AI 動態配水與安全預警",
     "📈 2. MLR 補水預測與盲區引擎",
     "🌱 3. 多田區土壤質地差異模型",
@@ -599,13 +817,159 @@ with tab1:
 
 
 # ===========================================================================
+# TAB 0: Executive Overview Dashboard (Rendered First Visually Using Live State)
+# ===========================================================================
+with tab0:
+    st.subheader("🏠 案場決策總覽儀表板（Overview）")
+
+    # Determine top traffic-light status banner
+    crit_alerts = [a for a in alerts if a["level"] == "CRITICAL"]
+    warn_alerts = [a for a in alerts if a["level"] == "WARNING"]
+    if crit_alerts:
+        exec_cls = "exec-CRITICAL"
+        exec_icon = "🚨 緊急警示／強制鎖閥"
+        exec_msg = f"偵測到 {len(crit_alerts)} 項高風險警報（{crit_alerts[0]['title']}）— 系統已自動介入防護，請依下方處方執行！"
+    elif warn_alerts:
+        exec_cls = "exec-WARNING"
+        exec_icon = "⚠️ 操作提醒／準備補水"
+        exec_msg = f"目前有 {len(warn_alerts)} 項提醒（{warn_alerts[0]['title']}）— 建議依下方配水與開泵分鐘數排程作業。"
+    else:
+        exec_cls = "exec-SAFE"
+        exec_icon = "✅ 全案場水質與水位正常"
+        exec_msg = f"當前處於「{stage_cfg['name']}」，EC/pH 皆落於安全區間，系統持續以 MLR 模型追蹤下次補水時機。"
+
+    st.markdown(
+        f"""
+        <div class="exec-banner {exec_cls}">
+            <b>{exec_icon}</b> ｜ {exec_msg}<br/>
+            <span style="font-size:0.88rem; opacity:0.9;">
+                當前設定：{active_field} ｜ {soil_cfg['label']} ｜ 面積 {area_fen:.3f} 分地 ({area_m2:,.1f} m²) ｜ DAT = {dat} 天
+            </span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # 4 Aligned Executive KPI Cards
+    bk_ov = hist_data["baseline_kpis"]
+    ok1, ok2, ok3, ok4 = st.columns(4)
+    ok1.metric(
+        "💧 當前／推估真實水位",
+        f"{eff_curr_cm:+.1f} cm",
+        f"本期觸發線 {stage_cfg['trigger_cm']:+.1f} cm（{'盲區推估' if is_blind_zone else '實體讀值'}）",
+    )
+    ok2.metric(
+        "⏱️ 下次建議補水時間",
+        forecast_tab1["time_to_trigger"].strftime("%m/%d %H:%M"),
+        f"約 {forecast_tab1['days_to_trigger']:.1f} 天後｜{mix_res['medium_short']}",
+    )
+    ok3.metric(
+        "🚰 本次補水量與開泵",
+        f"{mix_res['total_m3']:.2f} m³",
+        f"清泵 {mix_res['water_pump_min']:.0f} 分 / 沼液泵 {mix_res['slurry_pump_min']:.0f} 分",
+    )
+    ok4.metric(
+        "🌍 全期節水與減碳實績",
+        f"{bk_ov['clean_water_saved_m3'] * scale_factor:,.1f} m³",
+        f"節水 {bk_ov['clean_water_saving_pct']:.1f}% ｜ 淨減碳 {bk_ov['net_carbon_offset_kg_co2e'] * scale_factor:,.1f} kg CO₂e",
+    )
+
+    st.divider()
+
+    # Side-by-side live overview visuals
+    ov_l, ov_r = st.columns([1.0, 1.35], gap="large")
+    with ov_l:
+        st.plotly_chart(
+            plot_soil_water_profile(
+                curr_cm=curr_cm,
+                target_cm=target_cm,
+                trigger_cm=stage_cfg["trigger_cm"],
+                is_blind_zone=is_blind_zone,
+                virtual_cm=forecast_tab1["virtual_cm"] if is_blind_zone else None,
+            ),
+            use_container_width=True,
+            key="ov_profile_chart",
+        )
+    with ov_r:
+        st.plotly_chart(
+            plot_mlr_forecast_curve(now_dt, forecast_tab1, stage_cfg["trigger_cm"]),
+            use_container_width=True,
+            key="ov_forecast_chart",
+        )
+
+    st.markdown("### 🗂️ 五大專業模組即時摘要（點擊上方分頁進入細部操作）")
+    s_r1 = st.columns(3)
+    s_r1[0].markdown(
+        f"""
+        <div class="ov-card">
+            <h4>💧 分頁 1：AI 動態配水與預警</h4>
+            <p><b>處方：</b>{mix_res['ratio_label']}（沼液 {mix_res['slurry_m3']:.2f} t＋清水 {mix_res['water_m3']:.2f} t）<br/>
+            <b>狀態：</b>{'🔒 沼液已鎖閥' if slurry_locked else '🟢 允許安全混灌'}｜EC={soil_ec:.2f}、pH={soil_ph:.1f}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    s_r1[1].markdown(
+        f"""
+        <div class="ov-card">
+            <h4>📈 分頁 2：MLR 補水與盲區引擎</h4>
+            <p><b>精度：</b>滑動 R²={mlr_core['r2']:.3f}／獨立驗證 R²={mlr_indep['r2']:.3f}（Max VIF={mlr_core['max_vif']:.2f}）<br/>
+            <b>回測：</b>補水時間 MAE 由 {bt_summary['gas_mae_days']:.2f} 天降至 <b>{bt_summary['mlr_mae_days']:.2f} 天 (-{bt_summary['error_reduction_pct']:.1f}%)</b></p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    s_r1[2].markdown(
+        f"""
+        <div class="ov-card">
+            <h4>🌱 分頁 3：多田區土質差異模型</h4>
+            <p><b>選定土質：</b>表土 Sy={porosity:.2f}／犁底層 Sy={plowpan_porosity:.2f}<br/>
+            <b>實測：</b>FD-1082 滲漏比 FD-1081 快 1.6–1.7 倍，已載入 <b>{len(sensor_df):,}</b> 筆逐時紀錄</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    s_r2 = st.columns(3)
+    s_r2[0].markdown(
+        """
+        <div class="ov-card">
+            <h4>📉 分頁 4：感測器冗餘與降本</h4>
+            <p><b>結論：</b>保留「打孔管水位計＋表土 EC＋太陽能主機」即可維持精準度<br/>
+            <b>證據：</b>土壤濕度 CV 僅 1.0–1.3% 完全鈍化；連網 pH 改手持快篩可大降維運費</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    s_r2[1].markdown(
+        f"""
+        <div class="ov-card">
+            <h4>📋 分頁 5：彈性 SOP 與水碳戰情室</h4>
+            <p><b>本期策略：</b>{stage_cfg['awd_mode']}<br/>
+            <b>功能：</b>支援 Qian et al. (2023) 淨 GHG 核算、一鍵匯出當日農務工單與工時節省試算</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    s_r2[2].markdown(
+        f"""
+        <div class="ov-card">
+            <h4>🧪 沼液水質與重金屬安全（台宇）</h4>
+            <p><b>基準：</b>TN {slurry_tn:.0f} ppm｜K {slurry_k:.0f} ppm｜EC {slurry_ec:.2f} mS/cm<br/>
+            <b>重金屬：</b>Cu 0.15 / Zn 1.07 mg/L，連續施灌逾 31 年仍遠低於農地管制標準</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+# ===========================================================================
 # TAB 2: MLR Drawdown Forecast, Blind-Zone Estimator & Episode Backtest
 # ===========================================================================
 with tab2:
     st.subheader("📈 多元線性回歸（MLR）水位流失速率模型與下次補水預測（目標 1、4）")
 
-    # Top MLR model stats (3 + 2 layout to prevent clipping when sidebar is expanded)
-    bt_df, bt_summary = run_episode_backtest(sensor_df, mlr_core)
+    # Symmetrical 3 x 2 KPI grid so columns align cleanly without staggering
     ms_r1 = st.columns(3)
     ms_r1[0].metric("AWD 滑動視窗 R²", f"{mlr_core['r2']:.4f}", f"Adj R² = {mlr_core['adj_r2']:.4f} (N={mlr_core['n']})")
     ms_r1[1].metric("嚴格獨立 24h 驗證 R²", f"{mlr_indep['r2']:.4f}", f"RMSE = {mlr_indep['rmse']:.3f} cm/日 (N={mlr_indep['n']})")
@@ -614,9 +978,10 @@ with tab2:
         f"-{bt_summary['error_reduction_pct']:.1f}%",
         f"MAE {bt_summary['gas_mae_days']:.2f} 天 ➔ {bt_summary['mlr_mae_days']:.2f} 天",
     )
-    ms_r2 = st.columns(2)
-    ms_r2[0].metric("最大共線性指標 Max VIF", f"{mlr_core['max_vif']:.2f}", "遠低於警戒值 5.0（結構穩健）")
-    ms_r2[1].metric("整體模型顯著性 F 檢定", f"F = {mlr_core['f_stat']:.1f}", f"p 值 = {mlr_core['f_pval']:.2e}（極高度顯著）")
+    ms_r2 = st.columns(3)
+    ms_r2[0].metric("全樣本速率均方根誤差 RMSE", f"{mlr_core['rmse']:.3f} cm/日", f"平均絕對誤差 MAE = {mlr_core['mae']:.3f} cm/日")
+    ms_r2[1].metric("最大共線性指標 Max VIF", f"{mlr_core['max_vif']:.2f}", "遠低於警戒值 5.0（結構穩健）")
+    ms_r2[2].metric("整體模型顯著性 F 檢定", f"F = {mlr_core['f_stat']:.1f}", f"p 值 = {mlr_core['f_pval']:.2e}（極高度顯著）")
 
     c_eq = mlr_core["coefs"]
     st.latex(
