@@ -22,6 +22,7 @@ from core.constants import (
     get_stage_by_dat,
 )
 from core.optimizer import (
+    calculate_seasonal_ghg_qian2023,
     calculate_water_volume,
     evaluate_safety_alerts,
     solve_irrigation_mix,
@@ -393,12 +394,22 @@ with tab1:
         )
         topo_factor = 0.70 if "0.70" in topo_mode else 1.00
         porosity = c_cal2.number_input(
-            "土下有效孔隙率 Sy（連動土質）",
+            "表土耕作層孔隙率 Sy (0 至 -15 cm)",
             min_value=0.05,
             max_value=0.30,
             value=float(soil_cfg["specific_yield"]),
             step=0.01,
             format="%.2f",
+            help="表土耕作層較疏鬆，有效排水孔隙率較高",
+        )
+        plowpan_porosity = st.number_input(
+            "深層犁底層孔隙率 Sy_pan (< -15 cm 壓實層)",
+            min_value=0.03,
+            max_value=0.20,
+            value=float(soil_cfg.get("plowpan_yield", 0.07)),
+            step=0.01,
+            format="%.2f",
+            help="稻田長期農機壓實形成緻密犁底層，深層有效孔隙率顯著低於表土",
         )
 
         st.markdown("#### 🧪 即時田間理化與沼液檢驗水質")
@@ -447,15 +458,16 @@ with tab1:
         st.session_state.slurry_k = slurry_k
 
         with st.expander("🔧 抽水馬達出水量與乾裂狀態參數（換算開泵分鐘數）", expanded=False):
-            pm1, pm2, pm3 = st.columns(3)
+            pm1, pm2 = st.columns(2)
             pump_water_m3_hr = pm1.number_input("清水抽水機流量 (m³/hr)", 2.0, 120.0, 18.0, step=1.0)
             pump_slurry_m3_hr = pm2.number_input("沼液計量泵流量 (m³/hr)", 1.0, 60.0, 12.0, step=1.0)
-            is_post_crack_global = pm3.checkbox("曬田後表土乾裂加速", value=(dat >= 45))
+            is_post_crack_global = st.checkbox("曬田後表土乾裂加速模式（優勢流滲漏修正）", value=(dat >= 45))
 
     # Compute MLR forecast & effective depth first so alerts + volume use blind-zone virtual depth accurately!
     ec_base_field = 0.155 if is_fd1082 else 0.200
     ec_excess_now = max(-0.05, soil_ec - ec_base_field)
     now_dt = datetime.now().replace(second=0, microsecond=0)
+    soil_cfg_eff = {**soil_cfg, "specific_yield": porosity, "plowpan_yield": plowpan_porosity}
     forecast_tab1 = predict_two_stage_irrigation_timing(
         now_time=now_dt,
         curr_rel_cm=curr_cm,
@@ -465,7 +477,7 @@ with tab1:
         ec_excess=ec_excess_now,
         is_fd1082=is_fd1082,
         is_post_crack=1.0 if is_post_crack_global else 0.0,
-        soil_cfg=soil_cfg,
+        soil_cfg=soil_cfg_eff,
         etc_mm_day=stage_cfg["etc_mm_day"],
         is_blind_zone=is_blind_zone,
         blind_hours_elapsed=blind_hours,
@@ -478,6 +490,7 @@ with tab1:
         target_cm=target_cm,
         topo_factor=topo_factor,
         porosity=porosity,
+        plowpan_porosity=plowpan_porosity,
     )
     alerts, slurry_locked, lock_reasons = evaluate_safety_alerts(
         dat=dat,
@@ -685,9 +698,18 @@ with tab2:
         st.markdown("##### 1. 7 次實測循環回測（原 GAS 定速 vs. 新 MLR）")
         st.dataframe(bt_df, use_container_width=True, hide_index=True)
 
-        st.markdown("##### 2. 感測器觸底盲區事件自動偵測與土下虛擬水位重建（目標 1 核心實證）")
-        blind_df = detect_blind_zone_events(sensor_df, sy=porosity, etc_cm_day=stage_cfg["etc_mm_day"] / 10.0)
+        st.markdown("##### 2. 感測器觸底盲區事件自動偵測與分層孔隙虛擬水位推估（表土 0~-15 cm ＋ 深層犁底層 < -15 cm）")
+        blind_df = detect_blind_zone_events(
+            sensor_df,
+            sy_top=porosity,
+            sy_pan=plowpan_porosity,
+            etc_cm_day=stage_cfg["etc_mm_day"] / 10.0,
+        )
         st.dataframe(blind_df, use_container_width=True, hide_index=True)
+        st.caption(
+            "說明：此為感測器卡死後的「分層水平衡模型推估區間（非實體感測直接讀值）」；"
+            "結合表土 EC 持續上升證據、農試所二期作 ETc 與表土／犁底層不同孔隙率，推算潛在乾旱深度區間以提前預警。"
+        )
 
 
 # ===========================================================================
@@ -713,7 +735,7 @@ with tab3:
             "旱作表土 Ks1 (cm/d)": v["ks_upland_cm_day"],
             "水田犁底層滲漏 (cm/d)": v["paddy_perc_cm_day"],
             "乾裂期滲漏 (cm/d)": v["cracked_perc_cm_day"],
-            "有效孔隙率 Sy": v["specific_yield"],
+            "表土 / 犁底層孔隙率 Sy": f"{v['specific_yield']:.2f} / {v.get('plowpan_yield', 0.07):.2f}",
             "建議落乾門檻 (cm)": v["safe_awd_trigger_cm"],
             "穩態推估補水期距 (天)": round(days_cycle, 1),
             "1 分地單次補水量 (m³)": round(vol_refill_1fen, 1),
@@ -761,6 +783,15 @@ with tab4:
         "**關鍵證據**：`土壤濕度 (SoilMoist)` 在整個 10 月 AWD 劇烈落乾期間變異係數僅 **1.0–1.3%**（鎖死於 36–38%），"
         "與水位幾乎零相關；而 `埋設式 pH` 與衰退速率無關（$p=0.845$）。反觀移除 `EC` 後模型 $\\text{Adj }R^2$ 立即崩跌 **-0.094**。"
     )
+    with st.expander("📖 白話指標判讀指南：這些統計數字代表什麼？為什麼這樣決定留刪？", expanded=False):
+        st.markdown(
+            """
+            - **變異係數 CV (%)**：衡量感測器數值「有沒有在動」。數值越接近 0%，代表這顆感測器在水田裡幾乎像卡死一樣不會變化（例如土壤濕度 CV 僅 1.0–1.3%，水位掉了 15 公分它卻只停在 36–37%，買了也測不出落乾進度）。
+            - **相關係數 r（範圍 -1 到 +1）**：看這顆感測器跟「田間水位變化」有沒有連動。越接近 0 代表毫無關係（例如土壤濕度僅 -0.13~+0.11、pH 僅 -0.023）；而 **EC 與水位呈明顯負相關（-0.46）**，水位越乾、EC 越濃縮上升，甚至水位計觸底卡死時 EC 還在幫我們監控！
+            - **調整後決定係數 Adj R²（0 到 1，越高越準）**：代表「只用留下的感測器，能準確預測多少比例的水位流失變化」。刪掉濕度、pH、土溫後 Adj R² 幾乎不掉（0.75 → 0.73）；但一旦把 **EC** 也刪掉，Adj R² 立刻暴跌到 0.62，證明 **EC 絕對不能刪**。
+            - **最大共線性 Max VIF（越低越好，建議 < 5）**：衡量感測器之間是不是「互相重複量同一件事」。全裝時 Max VIF 高達 50（嚴重重複花冤枉錢），精簡成「水位計 + EC」後降到 **2.15**，又省錢又穩健！
+            """
+        )
 
     st.divider()
 
@@ -849,6 +880,55 @@ with tab5:
         f"{bk['net_carbon_offset_kg_co2e'] * scale_factor:,.2f} kg CO₂e",
         "CH₄ 抑制 + 節電 + 化肥替代",
     )
+
+    # Scientific GHG Balance Module based on Qian et al. (2023), Nature Reviews Earth & Environment
+    with st.expander("🌍 溫室氣體淨減排深度核算（依據 Qian et al., 2023 Nature Reviews Earth & Environment）", expanded=True):
+        st.caption(
+            "引用 Qian et al. (2023) 全球稻田溫室氣體綜論（IPCC AR6 GWP100：CH₄=27.2、N₂O=273）："
+            "全面計入「AWD 多次落乾抑甲烷 (-53%～-64%)」、「已厭氧發酵沼液 vs. 未發酵生糞 (+15% vs +60%)」"
+            "與「AWD 誘發 N₂O 排放因子由 0.3% 升至 0.5% 之折減扣除」，呈現最嚴謹之淨減碳帳本。"
+        )
+        gc1, gc2, gc3 = st.columns(3)
+        ghg_drain = gc1.selectbox(
+            "灌溉落乾強度 (Qian 2023 Fig.5)",
+            ["multi_awd", "multi_awd_opt", "single_drain"],
+            format_func=lambda k: {
+                "multi_awd": "多次 AWD 落乾（保守均值 -53% CH₄）",
+                "multi_awd_opt": "多次 AWD 最佳化（-64% CH₄）",
+                "single_drain": "單次中期曬田（-33% CH₄）",
+            }[k],
+        )
+        ghg_org = gc2.selectbox(
+            "有機質來源型態",
+            ["digested_slurry", "none", "raw_manure"],
+            format_func=lambda k: {
+                "digested_slurry": "已厭氧發酵沼液（殘餘有機碳低，+15%）",
+                "none": "純清水／無有機肥基準 (+0%)",
+                "raw_manure": "未發酵生畜糞對照（高甲烷刺激，+60%）",
+            }[k],
+        )
+        ghg_straw_removed = gc3.checkbox("稻稈移出／旱作期翻耕（避免淹水期再增 +92% CH₄）", value=True)
+
+        ghg_res = calculate_seasonal_ghg_qian2023(
+            area_m2=area_m2,
+            total_n_applied_kg=bk["chem_n_replaced_kg"] * scale_factor + 80.0 * area_ha,
+            clean_water_saved_m3=bk["clean_water_saved_m3"] * scale_factor,
+            chem_n_replaced_kg=bk["chem_n_replaced_kg"] * scale_factor,
+            chem_k2o_replaced_kg=bk["chem_k2o_replaced_kg"] * scale_factor,
+            drainage_regime=ghg_drain,
+            organic_mode=ghg_org,
+            soil_ph=soil_ph,
+            straw_removed=ghg_straw_removed,
+        )
+        gr1, gr2, gr3, gr4 = st.columns(4)
+        gr1.metric("慣行淹水基準排碳", f"{ghg_res['cf_total_co2e']:,.1f} kg CO₂e", f"CH₄ 佔 {ghg_res['cf_ch4_co2e']/max(1e-6, ghg_res['cf_total_co2e'])*100:.0f}%")
+        gr2.metric("AWD 直接抑制 CH₄", f"-{ghg_res['ch4_saved_co2e']:,.1f} kg CO₂e", f"直接淨減排率 {ghg_res['direct_reduction_pct']:.1f}%")
+        gr3.metric("扣除 N₂O 權衡增量", f"+{ghg_res['n2o_penalty_co2e']:,.2f} kg CO₂e", "IPCC EF 0.3% ➔ 0.5%（已扣抵）")
+        gr4.metric("全生命週期淨減碳量", f"{ghg_res['total_net_saved_co2e']:,.1f} kg CO₂e", f"含化肥替代 {ghg_res['fert_saved_co2e']:.1f} ＋節電 {ghg_res['pump_saved_co2e']:.1f}")
+        if ghg_org == "raw_manure":
+            st.error("⚠️ 依 Qian et al. (2023)：施用未發酵生畜糞會使稻田 CH₄ 暴增約 +60%，顯著抵銷 AWD 減碳效益；這正是本案採用「厭氧發酵沼液＋AWD 落乾」雙重協同減排的關鍵科學依據！")
+        else:
+            st.success("✅ 依 Qian et al. (2023) 指出，只要避免在高土壤有效氮時立刻深曬（本系統已於曬田期鎖死沼液），AWD 抑制 CH₄ 的減碳效益將遠遠大於微幅 N₂O 增量！")
 
     # Interactive Multi-Axis Trend Chart
     trend_df = pd.DataFrame(hist_data["daily_trend"])
