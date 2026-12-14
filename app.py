@@ -125,33 +125,94 @@ st.markdown(
     }
     /* Cover page & Overview card styling */
     .cover-hero {
-        background: linear-gradient(135deg, #0F3D22 0%, #1B7A43 52%, #2E9E5B 100%);
+        position: relative;
+        background: radial-gradient(circle at 82% 20%, rgba(74, 222, 128, 0.28) 0%, transparent 45%),
+                    linear-gradient(135deg, #0B2E19 0%, #14532D 52%, #1E7A45 100%);
         color: white;
-        padding: 2.6rem 2.4rem;
-        border-radius: 18px;
-        margin-bottom: 1.5rem;
-        box-shadow: 0 12px 32px rgba(15, 61, 34, 0.22);
+        padding: 3.4rem 2.8rem 3.0rem 2.8rem;
+        border-radius: 22px;
+        margin-top: 0.6rem;
+        margin-bottom: 1.8rem;
+        text-align: center;
+        box-shadow: 0 18px 44px rgba(11, 46, 25, 0.24);
     }
     .cover-badge {
         display: inline-block;
-        background: rgba(255, 255, 255, 0.18);
-        border: 1px solid rgba(255, 255, 255, 0.35);
-        padding: 0.28rem 0.85rem;
+        background: rgba(255, 255, 255, 0.12);
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        padding: 0.32rem 1.05rem;
         border-radius: 999px;
-        font-size: 0.85rem;
-        margin-bottom: 0.9rem;
+        font-size: 0.80rem;
+        letter-spacing: 0.08em;
+        margin-bottom: 1.15rem;
+        backdrop-filter: blur(6px);
     }
     .cover-hero h1 {
-        font-size: 2.25rem;
-        margin: 0 0 0.65rem 0;
+        font-size: 2.65rem;
+        font-weight: 800;
+        margin: 0 0 0.75rem 0;
         color: white;
-        line-height: 1.25;
+        line-height: 1.2;
+        letter-spacing: 0.02em;
     }
     .cover-hero p {
-        font-size: 1.04rem;
-        opacity: 0.95;
+        font-size: 1.08rem;
+        opacity: 0.90;
         margin: 0;
-        line-height: 1.6;
+        letter-spacing: 0.10em;
+        font-weight: 400;
+    }
+    .cover-stat {
+        background: white;
+        border: 1px solid #DCEBE0;
+        border-radius: 16px;
+        padding: 1.35rem 1rem;
+        text-align: center;
+        box-shadow: 0 4px 16px rgba(15, 61, 34, 0.05);
+    }
+    .cover-stat-val {
+        font-size: 2.05rem;
+        font-weight: 800;
+        color: #14532D;
+        line-height: 1.15;
+    }
+    .cover-stat-lbl {
+        font-size: 0.86rem;
+        color: #475569;
+        margin-top: 0.4rem;
+        font-weight: 500;
+    }
+    .cover-chips {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 0.65rem;
+        margin: 1.6rem 0 1.2rem 0;
+    }
+    .cover-chip {
+        background: #EDF6EF;
+        color: #14532D;
+        border: 1px solid #C8E3CE;
+        padding: 0.42rem 1rem;
+        border-radius: 999px;
+        font-size: 0.86rem;
+        font-weight: 600;
+    }
+    .cover-footer {
+        text-align: center;
+        color: #64748B;
+        font-size: 0.82rem;
+        margin-top: 0.8rem;
+    }
+    .target-lock-pill {
+        background: #F0FDF4;
+        border: 1px solid #BBF7D0;
+        border-left: 4px solid #16A34A;
+        border-radius: 8px;
+        padding: 0.6rem 0.85rem;
+        margin: 0.35rem 0 0.45rem 0;
+        font-size: 0.90rem;
+        color: #14532D;
     }
     .ov-card {
         background: white;
@@ -257,7 +318,7 @@ if "slurry_k" not in st.session_state:
     st.session_state.slurry_k = DEFAULT_SLURRY_LAB["k_ppm"]
 
 # ---------------------------------------------------------------------------
-# Landing Cover Page (Shown Before Entering Main Decision System)
+# Landing Cover Page (Minimalist, High-Design Showcase)
 # ---------------------------------------------------------------------------
 if not st.session_state.entered_app:
     st.markdown(
@@ -269,134 +330,85 @@ if not st.session_state.entered_app:
         unsafe_allow_html=True,
     )
     st.markdown(
-        f"""
+        """
         <div class="cover-hero">
-            <div class="cover-badge">🌱 雲林縣元長鄉三和段示範案場 ｜ 台南 11 號水稻二期作 × 元民畜牧場沼液資源化</div>
-            <h1>智慧水稻 AWD 乾濕交替灌溉與<br/>沼液混灌 AI 決策系統</h1>
-            <p>
-                整合 <b>SciPy HiGHS 線性規劃水肥優化</b>、<b>實測低共線性多元線性回歸（MLR）補水預測</b>、
-                <b>表土／犁底層分層盲區推估</b>、<b>台灣六大土質水力模型</b>、<b>感測器降本消融分析</b> 與
-                <b>Qian et al. (2023) 淨溫室氣體核算</b>，協助農民與顧問團隊以最少感測硬體達成精準節水、安全消納沼液與減碳增效。
-            </p>
+            <div class="cover-badge">YUNLIN YUANCHANG · TAINAN 11 RICE · AWD × BIOGAS SLURRY</div>
+            <h1>🌾 智慧水稻灌溉 AI 決策系統</h1>
+            <p>精準配水 &nbsp;·&nbsp; 沼液資源化 &nbsp;·&nbsp; 盲區預測 &nbsp;·&nbsp; 淨減碳管理</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Top CTA Button centered prominently
-    c_sp1, c_cta, c_sp2 = st.columns([1.2, 1.4, 1.2])
+    c_sp1, c_cta, c_sp2 = st.columns([1.35, 1.3, 1.35])
     with c_cta:
-        if st.button("🚀 進入 AI 智慧決策系統（總覽儀表板）", type="primary", use_container_width=True):
+        if st.button("🚀 進入決策系統  →", type="primary", use_container_width=True):
             st.session_state.entered_app = True
             st.rerun()
 
-    st.markdown("<br/>", unsafe_allow_html=True)
+    st.markdown("<div style='height: 1.25rem;'></div>", unsafe_allow_html=True)
 
-    # 4 Achievement Highlight Cards
+    # 4 Clean Minimalist Stat Tiles (No verbose text)
     h1, h2, h3, h4 = st.columns(4)
     h1.markdown(
         """
-        <div class="ov-card">
-            <h4>💧 潔淨水累積節水率</h4>
-            <div class="ov-stat-num">40.7%</div>
-            <p>示範田區截至 11/20 累計少抽地下水 67.60 m³，支持一鍵縮放至 2.0 公頃試算。</p>
+        <div class="cover-stat">
+            <div class="cover-stat-val">40.7%</div>
+            <div class="cover-stat-lbl">💧 潔淨水累積節水率</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
     h2.markdown(
         """
-        <div class="ov-card">
-            <h4>📈 MLR 補水誤差降幅</h4>
-            <div class="ov-stat-num">-68.8%</div>
-            <p>相較原固定 3.0 cm/日模型，7 次 AWD 循環回測誤差由 2.80 天降至 0.87 天（獨立 R²=0.926）。</p>
+        <div class="cover-stat">
+            <div class="cover-stat-val">-68.8%</div>
+            <div class="cover-stat-lbl">📈 MLR 補水誤差降幅</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
     h3.markdown(
         """
-        <div class="ov-card">
-            <h4>📉 感測硬體精簡降本</h4>
-            <div class="ov-stat-num">~50%+</div>
-            <p>以消融實驗證實「水位計＋EC」為最小高性價比核心，剔除鈍化濕度與冗餘探頭。</p>
+        <div class="cover-stat">
+            <div class="cover-stat-val">R² 0.926</div>
+            <div class="cover-stat-lbl">🎯 獨立驗證模型精度</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
     h4.markdown(
         """
-        <div class="ov-card">
-            <h4>🌍 嚴謹淨減碳認證</h4>
-            <div class="ov-stat-num">39.58 kg+</div>
-            <p>結合 AL-TMS0001 與 Nature Reviews (Qian 2023)，完整計入 CH₄ 抑減並主動扣除 N₂O 增量。</p>
+        <div class="cover-stat">
+            <div class="cover-stat-val">~50%+</div>
+            <div class="cover-stat-lbl">📉 感測硬體精簡降本</div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    st.markdown("### 🧭 系統六大核心模組預覽")
-    m_r1 = st.columns(3)
-    m_r1[0].markdown(
+    # Minimalist 6-Module Chip Bar
+    st.markdown(
         """
-        <div class="ov-card">
-            <h4>🏠 0. 案場總覽儀表板 (Overview)</h4>
-            <p>一眼掌握今日紅綠燈決策狀態、即時水位剖面、下次補水倒數與全期水碳實績。</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    m_r1[1].markdown(
-        """
-        <div class="ov-card">
-            <h4>💧 1. AI 動態配水與安全預警</h4>
-            <p>三層土壤孔隙率水量核算、HiGHS 沼液最佳配比、EC/pH/Cu·Zn 安全鎖閥與開泵分鐘數。</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    m_r1[2].markdown(
-        """
-        <div class="ov-card">
-            <h4>📈 2. MLR 補水預測與盲區引擎</h4>
-            <p>低共線性回歸散佈與殘差圖、兩階段消退曲線、7 次實測回測與感測器觸底盲區重建。</p>
+        <div class="cover-chips">
+            <span class="cover-chip">🏠 案場總覽</span>
+            <span class="cover-chip">💧 HiGHS 水肥配比</span>
+            <span class="cover-chip">📈 MLR 補水與盲區</span>
+            <span class="cover-chip">🌱 台灣六大土質模型</span>
+            <span class="cover-chip">📉 感測降本消融</span>
+            <span class="cover-chip">📋 田間 SOP 與淨減碳</span>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    m_r2 = st.columns(3)
-    m_r2[0].markdown(
-        """
-        <div class="ov-card">
-            <h4>🌱 3. 多田區土壤質地差異模型</h4>
-            <p>台灣六大土質水力參數庫（唐上恩等 2023＋農試所 113 年報）與雙試驗田實測對比。</p>
+    st.markdown(
+        f"""
+        <div class="cover-footer">
+            雲林縣元長鄉三和段示範案場 ｜ 台南 11 號水稻二期作 × 元民畜牧場沼液 ｜ 數據同步至 {hist_data['site_meta']['data_synced_to']}
         </div>
         """,
         unsafe_allow_html=True,
-    )
-    m_r2[1].markdown(
-        """
-        <div class="ov-card">
-            <h4>📉 4. 感測器冗餘與降本規劃</h4>
-            <p>實測 CV% 與逐步刪減消融圖、白話指標指南、軟感測替代矩陣與互動式 BOM 報價試算。</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    m_r2[2].markdown(
-        """
-        <div class="ov-card">
-            <h4>📋 5. 彈性田間 SOP 與水碳戰情室</h4>
-            <p>全期 09/02–11/20 多參數趨勢、Qian (2023) 淨 GHG 核算、一鍵匯出農務工單與工時節省。</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.caption(
-        f"資料基準：雲林元長試驗田（同步至 {hist_data['site_meta']['data_synced_to']}）｜"
-        "支援電腦工程後台分析與手機田間巡田自適應瀏覽"
     )
     st.stop()
 
@@ -477,7 +489,7 @@ with st.sidebar:
     field_short = "FD-1082" if is_fd1082 else "FD-1081"
 
     soil_key = st.selectbox(
-        "土壤質地水力模型（目標 2）",
+        "土壤質地水力模型",
         list(SOIL_TEXTURES.keys()),
         format_func=lambda k: SOIL_TEXTURES[k]["label"],
     )
@@ -583,13 +595,33 @@ with tab1:
         )
         st.session_state.curr_cm = curr_cm
 
-        target_cm = st.slider(
-            "目標補水水位（相對土面 cm）",
-            min_value=0.0,
-            max_value=15.0,
-            value=float(st.session_state.target_cm),
-            step=0.5,
+        ai_target_cm = max(0.0, float(stage_cfg["target_cm"]))
+        st.markdown(
+            f"""
+            <div class="target-lock-pill">
+                🔒 <b>AI 農藝自動計算目標水位：+{ai_target_cm:.1f} cm</b>
+                （依 {stage_cfg['name']} 最佳水層自動鎖定）
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
+        unlock_target = st.checkbox(
+            "🔓 手動微調目標水位（輪灌蓄水／情境試算用）",
+            value=False,
+            help="預設由 AI 依台南 11 號生育期自動鎖定最佳目標水深；僅於輪灌期距需額外蓄水或情境模擬時解鎖。",
+        )
+        if unlock_target:
+            target_cm = st.slider(
+                "手動設定目標補水水位（相對土面 cm）",
+                min_value=0.0,
+                max_value=15.0,
+                value=float(ai_target_cm),
+                step=0.5,
+            )
+            if 16 <= dat <= 35 and target_cm > 7.0:
+                st.warning("⚠️ 分櫱盛期水深超過 +7.0 cm 恐阻礙基部透光並抑制有效分櫱，建議維持 +3.0～+5.0 cm。")
+        else:
+            target_cm = ai_target_cm
         st.session_state.target_cm = target_cm
 
         c_blind1, c_blind2 = st.columns([1.1, 1.0])
@@ -967,7 +999,7 @@ with tab0:
 # TAB 2: MLR Drawdown Forecast, Blind-Zone Estimator & Episode Backtest
 # ===========================================================================
 with tab2:
-    st.subheader("📈 多元線性回歸（MLR）水位流失速率模型與下次補水預測（目標 1、4）")
+    st.subheader("📈 多元線性回歸（MLR）水位流失速率模型與下次補水預測")
 
     # Symmetrical 3 x 2 KPI grid so columns align cleanly without staggering
     ms_r1 = st.columns(3)
@@ -1107,7 +1139,7 @@ with tab2:
 # TAB 3: Multi-Field Soil Texture Differentiation Model (Goal 2)
 # ===========================================================================
 with tab3:
-    st.subheader("🌱 土壤質地差異化：台灣六大土質水力模型與雙試驗田實測對比（目標 2）")
+    st.subheader("🌱 土壤質地差異化：台灣六大土質水力模型與雙試驗田實測對比")
     st.info(
         "**方法論銜接說明**：引用唐上恩等 (2023)《農業工程學報 69(3)》表 4 之農試所台灣六大壤土飽和水力傳導度 $K_{s1}$ 作為相對滲透基準，"
         "考量旱作（柑橘噴灌）與水稻田之差異，導入**水田犁底層（plow pan）折減係數**與 IRRI Safe AWD 有效孔隙率 $S_y$，"
@@ -1160,7 +1192,7 @@ with tab3:
 # TAB 4: Sensor Redundancy Audit & Cost-Reduction Planner (Goal 3)
 # ===========================================================================
 with tab4:
-    st.subheader("📉 數據驅動感測器冗餘分析與降本規劃（目標 3）")
+    st.subheader("📉 數據驅動感測器冗餘分析與降本規劃")
 
     ablation_df = run_ablation_study(awd_win24)
     cv_df = compute_sensor_cv_audit(sensor_df)
@@ -1239,7 +1271,7 @@ with tab4:
 # TAB 5: Customizable Field SOP & Integrated Water-Carbon War Room (Goal 5 + GAS Tab 2)
 # ===========================================================================
 with tab5:
-    st.subheader("📋 水碳實測戰情室（09/02–11/20）與彈性田間標準 SOP（目標 5）")
+    st.subheader("📋 水碳實測戰情室（09/02–11/20）與彈性田間標準 SOP")
 
     # Top dynamic schedule warning banner (Fixes GAS Quirk #1!)
     st.info(
