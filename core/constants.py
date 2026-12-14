@@ -154,17 +154,20 @@ AGRONOMIC_STAGES: List[Dict[str, Any]] = [
     },
 ]
 
-# Taiwan 6 Soil Textures (Tang et al. 2023 Table 4 Ks1 + IRRI Safe AWD Plow-Pan Percolation & Sy)
+# Taiwan 6 Soil Textures (Tang et al. 2023 Table 4 Ks1 + IRRI Safe AWD Plow-Pan Percolation & Stratified Sy)
+# Note: Paddy soils are stratified into a looser puddled topsoil (0 to -15 cm, Sy_top)
+#       and a compacted plow pan / subsoil (< -15 cm, Sy_pan ~ 55-60% of Sy_top).
 SOIL_TEXTURES: Dict[str, Dict[str, Any]] = {
     "yuanchang_alluvial_loam": {
         "label": "元長實測率定：沖積壤土／砂壤土（預設案場）",
         "ks_upland_cm_day": 18.50,
         "paddy_perc_cm_day": 1.10,
         "cracked_perc_cm_day": 4.80,
-        "specific_yield": 0.12,  # Matches GAS baseline 12% porosity
+        "specific_yield": 0.12,        # Topsoil (0 to -15 cm) effective drainable porosity
+        "plowpan_yield": 0.07,         # Compacted plow pan / subsoil (< -15 cm)
         "safe_awd_trigger_cm": -6.0,
         "bulk_density": 1.32,
-        "description": "濁水溪－北港溪沖積扇中偏粗質地；犁底層完整時滲漏約 0.8–1.4 cm/日，乾裂後可飆升至 4–9 cm/日。",
+        "description": "濁水溪－北港溪沖積扇中偏粗質地；耕作層孔隙較高 (Sy=0.12)，-15 cm 以下犁底層壓實 (Sy=0.07)。",
         "source": "元長試驗田 FD-1081/FD-1082 實測率定 ＋ 農試所 113 年報嘉南灌區基準",
     },
     "silty_clay_loam": {
@@ -173,6 +176,7 @@ SOIL_TEXTURES: Dict[str, Dict[str, Any]] = {
         "paddy_perc_cm_day": 0.45,
         "cracked_perc_cm_day": 2.20,
         "specific_yield": 0.09,
+        "plowpan_yield": 0.05,
         "safe_awd_trigger_cm": -5.0,
         "bulk_density": 1.28,
         "description": "台灣最常見保水型水稻土，犁底層緻密、滲漏低，但深曬後收縮裂隙明顯。",
@@ -184,6 +188,7 @@ SOIL_TEXTURES: Dict[str, Dict[str, Any]] = {
         "paddy_perc_cm_day": 0.65,
         "cracked_perc_cm_day": 2.80,
         "specific_yield": 0.11,
+        "plowpan_yield": 0.06,
         "safe_awd_trigger_cm": -5.0,
         "bulk_density": 1.30,
         "description": "中細質地平原水田土，保水力與透氣性均衡，接近農試所 113 年報標準水田表現。",
@@ -195,6 +200,7 @@ SOIL_TEXTURES: Dict[str, Dict[str, Any]] = {
         "paddy_perc_cm_day": 0.55,
         "cracked_perc_cm_day": 2.50,
         "specific_yield": 0.10,
+        "plowpan_yield": 0.055,
         "safe_awd_trigger_cm": -5.0,
         "bulk_density": 1.26,
         "description": "黏粒含量 28–30%，保肥力佳、滲漏緩慢，適合拉長 AWD 落乾期距。",
@@ -206,6 +212,7 @@ SOIL_TEXTURES: Dict[str, Dict[str, Any]] = {
         "paddy_perc_cm_day": 0.95,
         "cracked_perc_cm_day": 3.80,
         "specific_yield": 0.14,
+        "plowpan_yield": 0.08,
         "safe_awd_trigger_cm": -6.0,
         "bulk_density": 1.34,
         "description": "砂坋黏比例適中，滲漏與蒸散速率皆屬中等，需定期依實測斜率微調。",
@@ -217,6 +224,7 @@ SOIL_TEXTURES: Dict[str, Dict[str, Any]] = {
         "paddy_perc_cm_day": 1.85,
         "cracked_perc_cm_day": 6.50,
         "specific_yield": 0.18,
+        "plowpan_yield": 0.10,
         "safe_awd_trigger_cm": -7.0,
         "bulk_density": 1.40,
         "description": "高透水沖積土（如元長偏砂田塊 FD-1082），滲漏佔總耗水逾 75%，建議採少量多次淺灌。",
@@ -228,11 +236,29 @@ SOIL_TEXTURES: Dict[str, Dict[str, Any]] = {
         "paddy_perc_cm_day": 2.20,
         "cracked_perc_cm_day": 7.20,
         "specific_yield": 0.16,
+        "plowpan_yield": 0.09,
         "safe_awd_trigger_cm": -7.0,
         "bulk_density": 1.38,
         "description": "粗砂比例高、導水度大，落乾後水位急降，須仰賴盲區模型嚴密預警防過乾。",
         "source": "唐上恩等 (2023) 表 4（Ks1=92.06 cm/d）＋ IRRI Safe AWD",
     },
+}
+
+# Qian et al. (2023), Nature Reviews Earth & Environment 4:716-732 GHG Mitigation Parameters
+QIAN_2023_GHG_PARAMS: Dict[str, Any] = {
+    "citation": "Qian et al. (2023), Nature Reviews Earth & Environment, 4, 716–732 (DOI: 10.1038/s43017-023-00482-1)",
+    "gwp100_ch4": 27.2,                 # IPCC AR6 non-fossil CH4 GWP100
+    "gwp100_n2o": 273.0,                # IPCC AR6 N2O GWP100
+    "baseline_ch4_kg_ha_season": 141.5, # Half of global annual 283 kg CH4/ha/yr (1 season in double-rice Taiwan)
+    "baseline_n2o_kg_ha_season": 0.85,  # Half of global annual 1.7 kg N2O/ha/yr
+    "awd_single_drain_ch4_red": 0.33,   # Single mid-season drainage (-33% CH4)
+    "awd_multi_drain_ch4_red": 0.53,    # Conservative NCF average (-53% CH4; multi-drain up to -64%)
+    "awd_multi_drain_ch4_red_max": 0.64,
+    "ipcc_ef_n2o_cf": 0.003,            # Continuous flooding direct N2O-N emission factor (0.3%)
+    "ipcc_ef_n2o_awd": 0.005,           # Non-continuous flooding / AWD direct N2O-N EF (0.5%)
+    "raw_manure_ch4_factor": 1.60,      # Raw livestock manure stimulates CH4 by +60%
+    "digested_slurry_ch4_factor": 1.15, # Anaerobically digested slurry has far lower labile C than fresh manure
+    "n2o_n_to_n2o": 44.0 / 28.0,        # Stoichiometric conversion N2O-N -> N2O
 }
 
 # Sensor BOM & Soft-Sensor Replacement Matrix (Goal 3: Editable Market Reference NTD)

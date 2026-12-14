@@ -15,13 +15,13 @@ def plot_soil_water_profile(
     is_blind_zone: bool = False,
     virtual_cm: Optional[float] = None,
 ) -> go.Figure:
-    """Interactive soil/water cross-section profile (supports down to -20 cm, fixing GAS -10 cm floor)."""
+    """Interactive stratified 3-layer soil/water cross-section profile with zero label overlap."""
     fig = go.Figure()
 
-    # Background zones
-    fig.add_hrect(y0=0, y1=16, fillcolor="rgba(56, 189, 248, 0.14)", line_width=0, annotation_text="湛水表層 (孔隙率 100%)", annotation_position="top left")
-    fig.add_hrect(y0=-15, y1=0, fillcolor="rgba(180, 130, 80, 0.18)", line_width=0, annotation_text="根系好氧安全層 (0 至 -15 cm)", annotation_position="bottom left")
-    fig.add_hrect(y0=-22, y1=-15, fillcolor="rgba(239, 68, 68, 0.14)", line_width=0, annotation_text="乾旱逆境區 (< -15 cm)", annotation_position="bottom left")
+    # Background 3 physical zones (without colliding inner annotations)
+    fig.add_hrect(y0=0, y1=16, fillcolor="rgba(56, 189, 248, 0.14)", line_width=0)
+    fig.add_hrect(y0=-15, y1=0, fillcolor="rgba(180, 130, 80, 0.16)", line_width=0)
+    fig.add_hrect(y0=-22, y1=-15, fillcolor="rgba(239, 68, 68, 0.14)", line_width=0)
 
     eff_cm = virtual_cm if (is_blind_zone and virtual_cm is not None) else curr_cm
 
@@ -30,10 +30,11 @@ def plot_soil_water_profile(
         x=["當前實測／推估水位"],
         y=[eff_cm - (-22)],
         base=[-22],
-        width=[0.42],
+        width=[0.38],
         marker_color="#0284C7" if eff_cm >= 0 else ("#D97706" if eff_cm > -15 else "#DC2626"),
-        text=[f"{eff_cm:+.1f} cm" + (" (虛擬)" if is_blind_zone else "")],
+        text=[f"{eff_cm:+.1f} cm" + (" (推估)" if is_blind_zone else "")],
         textposition="outside",
+        textfont=dict(size=12, color="#1E293B"),
         name="當前水位",
         hovertemplate="水位：%{text}<extra></extra>",
     ))
@@ -43,29 +44,56 @@ def plot_soil_water_profile(
         x=["目標補水水位"],
         y=[target_cm - (-22)],
         base=[-22],
-        width=[0.42],
+        width=[0.38],
         marker_color="#16A34A",
         text=[f"{target_cm:+.1f} cm"],
         textposition="outside",
+        textfont=dict(size=12, color="#14532D"),
         name="目標補水",
         hovertemplate="目標水位：%{text}<extra></extra>",
     ))
 
-    # Reference lines
-    fig.add_hline(y=0, line_dash="solid", line_color="#5C4033", line_width=2.5, annotation_text="土面基準 0.0 cm (水尺 10 cm)", annotation_position="top right")
-    fig.add_hline(y=trigger_cm, line_dash="dot", line_color="#EA580C", line_width=2, annotation_text=f"本期觸發線 ({trigger_cm:+.1f} cm)", annotation_position="bottom right")
-    fig.add_hline(y=-15, line_dash="dash", line_color="#DC2626", line_width=2, annotation_text="Safe AWD 安全警戒紅線 (-15.0 cm)", annotation_position="bottom right")
+    # Reference lines (clean alternating left/right pill tags so lines NEVER collide)
+    fig.add_hline(y=0, line_dash="solid", line_color="#5C4033", line_width=2.5)
+    fig.add_hline(y=trigger_cm, line_dash="dot", line_color="#EA580C", line_width=2)
+    fig.add_hline(y=-15, line_dash="dash", line_color="#DC2626", line_width=2)
+
+    pill_bg = "rgba(255, 255, 255, 0.88)"
+    fig.add_annotation(
+        x=0.01, xref="paper", y=14.8, yref="y", showarrow=False, xanchor="left",
+        text="湛水表層 (孔隙率 100%)", font=dict(size=11, color="#0369A1"), bgcolor=pill_bg,
+    )
+    fig.add_annotation(
+        x=0.99, xref="paper", y=0.3, yref="y", showarrow=False, xanchor="right", yanchor="bottom",
+        text="土面基準 0.0 cm (水尺 10 cm)", font=dict(size=11, color="#5C4033"), bgcolor=pill_bg,
+    )
+    fig.add_annotation(
+        x=0.99, xref="paper", y=trigger_cm, yref="y", showarrow=False, xanchor="right", yanchor="bottom",
+        text=f"本期觸發線 ({trigger_cm:+.1f} cm)", font=dict(size=11, color="#C2410C"), bgcolor=pill_bg,
+    )
+    fig.add_annotation(
+        x=0.99, xref="paper", y=-15.3, yref="y", showarrow=False, xanchor="right", yanchor="top",
+        text="Safe AWD 紅線 / 犁底層 (-15.0 cm)", font=dict(size=11, color="#B91C1C"), bgcolor=pill_bg,
+    )
+    fig.add_annotation(
+        x=0.01, xref="paper", y=-21.3, yref="y", showarrow=False, xanchor="left", yanchor="bottom",
+        text="深層犁底層 (低孔隙／乾旱區 < -15 cm)", font=dict(size=10, color="#991B1B"), bgcolor=pill_bg,
+    )
 
     if is_blind_zone and virtual_cm is not None:
-        fig.add_hline(y=curr_cm, line_dash="dashdot", line_color="#6B7280", line_width=1.5, annotation_text=f"實體感測器卡死下限 ({curr_cm:+.1f} cm)", annotation_position="top right")
+        fig.add_hline(y=curr_cm, line_dash="dashdot", line_color="#475569", line_width=1.8)
+        fig.add_annotation(
+            x=0.01, xref="paper", y=curr_cm, yref="y", showarrow=False, xanchor="left", yanchor="bottom",
+            text=f"感測器卡死下限 ({curr_cm:+.1f} cm)", font=dict(size=11, color="#334155"), bgcolor=pill_bg,
+        )
 
     fig.update_layout(
-        title=dict(text="即時田間土壤剖面與水位示意圖", x=0.0, y=0.96, font=dict(size=15)),
-        yaxis=dict(title="相對土面水位 (cm)", range=[-22, 17], zeroline=False),
+        title=dict(text="即時田間三層土壤剖面與水位示意圖（表水／耕作層／犁底層）", x=0.0, y=0.96, font=dict(size=14)),
+        yaxis=dict(title="相對土面水位 (cm)", range=[-22.5, 17.5], zeroline=False),
         xaxis=dict(title=""),
         showlegend=False,
-        height=390,
-        margin=dict(l=50, r=20, t=55, b=25),
+        height=410,
+        margin=dict(l=52, r=20, t=55, b=28),
         plot_bgcolor="white",
     )
     return fig

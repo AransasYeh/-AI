@@ -4,7 +4,7 @@ from typing import Dict, Any, List, Tuple
 import numpy as np
 from scipy.optimize import linprog
 
-from .constants import DEFAULT_SLURRY_LAB, get_stage_by_dat
+from .constants import DEFAULT_SLURRY_LAB, QIAN_2023_GHG_PARAMS, get_stage_by_dat
 
 
 def calculate_water_volume(
@@ -13,16 +13,21 @@ def calculate_water_volume(
     target_cm: float,
     topo_factor: float = 0.70,
     porosity: float = 0.12,
+    plowpan_porosity: float = 0.07,
+    plowpan_depth_cm: float = -15.0,
 ) -> Dict[str, float]:
     """
-    Calculate required irrigation water volume (m3 & L) using the calibrated two-layer paddy model:
-    - Above soil surface (> 0 cm): full water layer (factor = 1.0)
-    - Below soil surface (<= 0 cm): effective drainable soil porosity (Sy, default 0.12)
-    - Multiplied by field micro-topography flow-meter calibration factor (default 0.70).
+    Calculate required irrigation water volume (m3 & L) using a stratified 3-layer paddy profile:
+      1. Ponded surface (> 0 cm): full water layer (porosity = 1.00)
+      2. Topsoil puddled plow layer (0 to -15 cm): effective drainable porosity Sy_top (default 0.12)
+      3. Compacted plow pan / subsoil (< -15 cm): lower drainable porosity Sy_pan (default 0.07)
+    Multiplied by field micro-topography flow-meter calibration factor (default 0.70).
     """
     if target_cm <= curr_cm:
         return {
             "above_cm": 0.0,
+            "topsoil_cm": 0.0,
+            "subsoil_cm": 0.0,
             "below_cm": 0.0,
             "equiv_depth_cm": 0.0,
             "raw_vol_m3": 0.0,
@@ -30,25 +35,115 @@ def calculate_water_volume(
             "calibrated_vol_l": 0.0,
         }
 
-    above_top = max(0.0, target_cm)
-    above_bot = max(0.0, curr_cm)
-    above_cm = max(0.0, above_top - above_bot)
+    # Layer 1: > 0 cm
+    above_cm = max(0.0, max(0.0, target_cm) - max(0.0, curr_cm))
 
-    below_top = min(0.0, target_cm)
-    below_bot = min(0.0, curr_cm)
-    below_cm = max(0.0, below_top - below_bot)
+    # Layer 2: plowpan_depth_cm (-15) to 0 cm (topsoil plow layer)
+    top_hi = min(0.0, max(plowpan_depth_cm, target_cm))
+    top_lo = min(0.0, max(plowpan_depth_cm, curr_cm))
+    topsoil_cm = max(0.0, top_hi - top_lo)
 
-    equiv_depth_cm = above_cm * 1.0 + below_cm * porosity
+    # Layer 3: < plowpan_depth_cm (-15 cm) (compacted plow pan / subsoil)
+    sub_hi = min(plowpan_depth_cm, target_cm)
+    sub_lo = min(plowpan_depth_cm, curr_cm)
+    subsoil_cm = max(0.0, sub_hi - sub_lo)
+
+    below_cm = topsoil_cm + subsoil_cm
+    equiv_depth_cm = above_cm * 1.0 + topsoil_cm * porosity + subsoil_cm * plowpan_porosity
     raw_vol_m3 = area_m2 * (equiv_depth_cm / 100.0)
     calibrated_vol_m3 = raw_vol_m3 * topo_factor
 
     return {
         "above_cm": round(above_cm, 2),
+        "topsoil_cm": round(topsoil_cm, 2),
+        "subsoil_cm": round(subsoil_cm, 2),
         "below_cm": round(below_cm, 2),
         "equiv_depth_cm": round(equiv_depth_cm, 3),
         "raw_vol_m3": round(raw_vol_m3, 3),
         "calibrated_vol_m3": round(calibrated_vol_m3, 3),
         "calibrated_vol_l": round(calibrated_vol_m3 * 1000.0, 0),
+    }
+
+
+def calculate_seasonal_ghg_qian2023(
+    area_m2: float,
+    total_n_applied_kg: float,
+    clean_water_saved_m3: float,
+    chem_n_replaced_kg: float,
+    chem_k2o_replaced_kg: float,
+    drainage_regime: str = "multi_awd",
+    organic_mode: str = "digested_slurry",
+    soil_ph: float = 7.2,
+    straw_removed: bool = True,
+) -> Dict[str, Any]:
+    """
+    Rigorous seasonal paddy GHG accounting based on Qian et al. (2023), Nature Reviews Earth & Environment:
+      - Baseline continuous flooding CH4 (141.5 kg CH4/ha/season) & N2O (IPCC EF 0.3% of N)
+      - AWD CH4 mitigation: single drain (-33%), multi-drain conservative (-53%), multi-drain optimal (-64%)
+      - Organic matter adjustment: digested biogas slurry (+15% residual C) vs raw manure (+60%) vs straw (+92%)
+      - N2O trade-off penalty: AWD raises direct N2O-N EF from 0.3% to 0.5% (IPCC 2019 / Qian 2023)
+      - Indirect offsets: avoided synthetic N/K2O fertilizer manufacturing + avoided groundwater pumping electricity
+    """
+    p = QIAN_2023_GHG_PARAMS
+    area_ha = area_m2 / 10000.0
+
+    # 1. Continuous Flooding (CF) Baseline (kg CO2e)
+    cf_ch4_kg = p["baseline_ch4_kg_ha_season"] * area_ha
+    cf_ch4_co2e = cf_ch4_kg * p["gwp100_ch4"]
+    cf_n2o_kg = total_n_applied_kg * p["ipcc_ef_n2o_cf"] * p["n2o_n_to_n2o"]
+    cf_n2o_co2e = cf_n2o_kg * p["gwp100_n2o"]
+    cf_total_co2e = cf_ch4_co2e + cf_n2o_co2e
+
+    # 2. AWD + Digested Slurry Direct Emissions
+    ch4_red_map = {
+        "single_drain": p["awd_single_drain_ch4_red"],
+        "multi_awd": p["awd_multi_drain_ch4_red"],
+        "multi_awd_opt": p["awd_multi_drain_ch4_red_max"],
+    }
+    ch4_red = ch4_red_map.get(drainage_regime, p["awd_multi_drain_ch4_red"])
+
+    org_factor_map = {
+        "none": 1.00,
+        "digested_slurry": p["digested_slurry_ch4_factor"],  # +15% (most labile C already fermented in biogas digester)
+        "raw_manure": p["raw_manure_ch4_factor"],            # +60% (Qian 2023 p.717)
+    }
+    org_factor = org_factor_map.get(organic_mode, p["digested_slurry_ch4_factor"])
+    if not straw_removed:
+        org_factor *= 1.45  # Partial straw incorporation penalty
+
+    awd_ch4_kg = cf_ch4_kg * (1.0 - ch4_red) * org_factor
+    awd_ch4_co2e = awd_ch4_kg * p["gwp100_ch4"]
+
+    # N2O trade-off under AWD (EF rises 0.3% -> 0.5%; low pH < 5.5 inhibits nosZ reductase further +25%)
+    ph_n2o_mult = 1.25 if soil_ph < 5.5 else 1.0
+    awd_n2o_kg = total_n_applied_kg * p["ipcc_ef_n2o_awd"] * p["n2o_n_to_n2o"] * ph_n2o_mult
+    awd_n2o_co2e = awd_n2o_kg * p["gwp100_n2o"]
+
+    # Direct mitigation components
+    ch4_saved_co2e = cf_ch4_co2e - awd_ch4_co2e
+    n2o_penalty_co2e = awd_n2o_co2e - cf_n2o_co2e  # Positive means N2O increased (subtracted from net benefit)
+    direct_net_saved_co2e = ch4_saved_co2e - n2o_penalty_co2e
+
+    # 3. Indirect Mitigation (Fertilizer substitution + Pumping electricity saving)
+    fert_saved_co2e = chem_n_replaced_kg * 5.60 + chem_k2o_replaced_kg * 0.65
+    pump_saved_co2e = clean_water_saved_m3 * 0.2 * 0.495  # 0.2 kWh/m3 * 0.495 kg CO2e/kWh
+
+    total_net_saved_co2e = direct_net_saved_co2e + fert_saved_co2e + pump_saved_co2e
+    pct_reduction = (direct_net_saved_co2e / cf_total_co2e * 100.0) if cf_total_co2e > 0 else 0.0
+
+    return {
+        "cf_ch4_co2e": round(cf_ch4_co2e, 2),
+        "cf_n2o_co2e": round(cf_n2o_co2e, 2),
+        "cf_total_co2e": round(cf_total_co2e, 2),
+        "awd_ch4_co2e": round(awd_ch4_co2e, 2),
+        "awd_n2o_co2e": round(awd_n2o_co2e, 2),
+        "ch4_saved_co2e": round(ch4_saved_co2e, 2),
+        "n2o_penalty_co2e": round(n2o_penalty_co2e, 2),
+        "direct_net_saved_co2e": round(direct_net_saved_co2e, 2),
+        "fert_saved_co2e": round(fert_saved_co2e, 2),
+        "pump_saved_co2e": round(pump_saved_co2e, 2),
+        "total_net_saved_co2e": round(total_net_saved_co2e, 2),
+        "direct_reduction_pct": round(pct_reduction, 1),
     }
 
 

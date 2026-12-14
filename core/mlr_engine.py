@@ -322,8 +322,49 @@ def run_ablation_study(awd_win: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def detect_blind_zone_events(df: pd.DataFrame, sy: float = 0.14, etc_cm_day: float = 0.45) -> pd.DataFrame:
-    """Detect all prolonged flatline blind-zone events (>= 4 hrs) and reconstruct virtual subsurface depth."""
+def _stratified_blind_drop(
+    start_rel_cm: float,
+    water_loss_cm: float,
+    sy_top: float = 0.12,
+    sy_pan: float = 0.07,
+    pan_depth_cm: float = -15.0,
+    pan_loss_damping: float = 0.65,
+) -> float:
+    """
+    Advance subsurface water table downward through stratified paddy soil layers:
+      - Topsoil plow layer (0 to -15 cm): effective drainable porosity Sy_top
+      - Compacted plow pan (< -15 cm): lower porosity Sy_pan, while percolation is further damped
+    Returns estimated virtual water level (relative to soil surface, cm).
+    """
+    curr = start_rel_cm
+    rem_loss = max(0.0, water_loss_cm)
+
+    # First consume water in topsoil layer (above pan_depth_cm)
+    if curr > pan_depth_cm and rem_loss > 0:
+        avail_depth = curr - pan_depth_cm
+        needed_loss = avail_depth * max(0.05, sy_top)
+        if rem_loss <= needed_loss:
+            return curr - rem_loss / max(0.05, sy_top)
+        curr = pan_depth_cm
+        rem_loss -= needed_loss
+
+    # Below -15 cm (compacted plow pan): tighter pores (Sy_pan) but damped drainage flux
+    if rem_loss > 0:
+        effective_pan_loss = rem_loss * pan_loss_damping
+        curr -= effective_pan_loss / max(0.04, sy_pan)
+    return curr
+
+
+def detect_blind_zone_events(
+    df: pd.DataFrame,
+    sy_top: float = 0.12,
+    sy_pan: float = 0.07,
+    etc_cm_day: float = 0.45,
+) -> pd.DataFrame:
+    """
+    Detect prolonged flatline blind-zone events (>= 4 hrs) and reconstruct virtual subsurface depth
+    using stratified topsoil (0 to -15 cm) + plow-pan (< -15 cm) porosity with uncertainty range.
+    """
     events = []
     for field_name, grp in df.groupby("name", sort=True):
         g = grp[grp["log_time"] >= pd.Timestamp("2026-10-01")].sort_values("log_time").reset_index(drop=True)
@@ -339,29 +380,34 @@ def detect_blind_zone_events(df: pd.DataFrame, sy: float = 0.14, etc_cm_day: flo
                 e_idx = i - 1 if not is_flat else i
                 dur_hrs = (g.at[e_idx, "log_time"] - g.at[s_idx, "log_time"]).total_seconds() / 3600.0 + 1.0
                 if dur_hrs >= 4:
-                    # Estimate pre-flatline 24h recession rate right before hitting floor
                     pre_i = max(0, s_idx - 24)
                     pre_dt = (g.at[s_idx, "log_time"] - g.at[pre_i, "log_time"]).total_seconds() / 86400.0
                     pre_drop_cm = max(1.0, (g.at[pre_i, "water_depth"] - g.at[s_idx, "water_depth"]) / 10.0)
                     pre_rate = pre_drop_cm / pre_dt if pre_dt > 0.2 else 4.5
 
-                    sub_water_loss = etc_cm_day + 0.12 * pre_rate
-                    sub_rate = sub_water_loss / max(0.05, sy)
+                    # Net subsurface water volume loss (ETc + damped subsurface percolation, cm water/day)
+                    sub_loss_mid = etc_cm_day + 0.10 * pre_rate
+                    sub_loss_low = etc_cm_day + 0.05 * pre_rate   # conservative (lower percolation)
+                    sub_loss_high = etc_cm_day + 0.15 * pre_rate  # upper bound (cracked soil)
+
                     rel_floor_cm = (floor_mm - 100.0) / 10.0
-                    virtual_cm = rel_floor_cm - sub_rate * (dur_hrs / 24.0)
+                    days = dur_hrs / 24.0
+                    v_mid = _stratified_blind_drop(rel_floor_cm, sub_loss_mid * days, sy_top, sy_pan)
+                    v_cons = _stratified_blind_drop(rel_floor_cm, sub_loss_low * days, sy_top, sy_pan)
+                    v_deep = _stratified_blind_drop(rel_floor_cm, sub_loss_high * days, sy_top, sy_pan)
 
                     ec_start = float(g.at[s_idx, "soil_conductivity"])
                     ec_end = float(g.at[e_idx, "soil_conductivity"])
                     events.append({
                         "田區": field_name,
                         "開始觸底": g.at[s_idx, "log_time"].strftime("%m/%d %H:%M"),
-                        "結束/復水前": g.at[e_idx, "log_time"].strftime("%m/%d %H:%M"),
+                        "復水前": g.at[e_idx, "log_time"].strftime("%m/%d %H:%M"),
                         "卡死時數 (hr)": int(round(dur_hrs)),
                         "感測器顯示 (cm)": round(rel_floor_cm, 1),
                         "期間 EC 變化": f"{ec_start:.3f} → {ec_end:.3f} (+{ec_end - ec_start:.3f})",
-                        "推估土下衰退 (cm/日)": round(sub_rate, 2),
-                        "推估真實虛擬水位 (cm)": round(virtual_cm, 1),
-                        "狀態判定": "🚨 突破 -15cm 紅線" if virtual_cm <= -15.0 else "⚠️ 深曬警戒",
+                        "分層推估水位 (cm)": round(v_mid, 1),
+                        "推估不確定區間 (cm)": f"{v_deep:.1f} ~ {v_cons:.1f}",
+                        "風險判讀": "🚨 高度可能跌破 -15cm 紅線" if v_mid <= -15.0 else "⚠️ 深曬警戒區",
                     })
                 in_flat = False
     return pd.DataFrame(events)
@@ -449,15 +495,18 @@ def predict_two_stage_irrigation_timing(
     soil_scale = soil_cfg["paddy_perc_cm_day"] / 1.10
     surface_rate = max(0.4, raw_mlr_rate * (0.4 + 0.6 * soil_scale) + rolling_bias_cm_day)
 
-    # Subsurface drawdown rate (cm/day of water table drop inside soil pores)
-    sy = max(0.06, float(soil_cfg["specific_yield"]))
+    # Subsurface drawdown rate (cm/day of water table drop inside stratified soil pores)
+    sy_top = max(0.06, float(soil_cfg["specific_yield"]))
+    sy_pan = max(0.04, float(soil_cfg.get("plowpan_yield", sy_top * 0.58)))
     etc_cm_day = etc_mm_day / 10.0
-    sub_water_loss = etc_cm_day + 0.12 * surface_rate
-    subsurface_rate = max(1.0, sub_water_loss / sy)
+    sub_water_loss = etc_cm_day + 0.10 * surface_rate
+    subsurface_rate = max(1.0, sub_water_loss / sy_top)
 
-    # Reconstruct virtual depth if sensor is flatlined in blind zone
+    # Reconstruct stratified virtual depth if sensor is flatlined in blind zone
     if is_blind_zone and blind_hours_elapsed > 0:
-        virtual_cm = curr_rel_cm - subsurface_rate * (blind_hours_elapsed / 24.0)
+        virtual_cm = _stratified_blind_drop(
+            curr_rel_cm, sub_water_loss * (blind_hours_elapsed / 24.0), sy_top=sy_top, sy_pan=sy_pan
+        )
     else:
         virtual_cm = curr_rel_cm
 
@@ -481,8 +530,8 @@ def predict_two_stage_irrigation_timing(
     # Confidence bounds (+/- 1.0 * RMSE for realistic operational band, capped cleanly)
     fast_surf = surface_rate + mlr_rmse
     slow_surf = max(0.35, surface_rate - mlr_rmse * 0.7)
-    fast_sub = (etc_cm_day + 0.12 * fast_surf) / sy
-    slow_sub = (etc_cm_day + 0.12 * slow_surf) / sy
+    fast_sub = (etc_cm_day + 0.10 * fast_surf) / sy_top
+    slow_sub = (etc_cm_day + 0.10 * slow_surf) / sy_top
 
     d_trigger_early = days_to_reach(trigger_cm, fast_surf, fast_sub)
     d_trigger_late = days_to_reach(trigger_cm, slow_surf, slow_sub)
