@@ -209,7 +209,8 @@ def fit_ols(
     compute_vif: bool = True,
 ) -> Dict[str, Any]:
     """Exact Ordinary Least Squares (OLS) with standard errors, t/p-values, F-stat, StdBeta, and VIF."""
-    sub = df_win[features + [target]].dropna()
+    sub_idx = df_win[features + [target]].dropna().index
+    sub = df_win.loc[sub_idx, features + [target]]
     n = len(sub)
     p = len(features)
     if n <= p + 2:
@@ -280,6 +281,15 @@ def fit_ols(
             "VIF": round(vifs[j], 2),
         })
 
+    eval_df = pd.DataFrame({
+        "y_true": y,
+        "yhat": yhat,
+        "residual": resid,
+    })
+    for meta_col in ["Field", "StartTime", "IsPostCrack", "StartH_cm", "EC_Excess", "DAT"]:
+        if meta_col in df_win.columns:
+            eval_df[meta_col] = df_win.loc[sub_idx, meta_col].values
+
     return {
         "n": n,
         "p": p,
@@ -295,6 +305,7 @@ def fit_ols(
         "coef_table": pd.DataFrame(coef_rows),
         "yhat": yhat,
         "y_true": y,
+        "eval_df": eval_df,
     }
 
 
