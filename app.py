@@ -41,6 +41,8 @@ from core.charts import (
     plot_ablation_bar,
     plot_episode_backtest,
     plot_field_comparison_timeseries,
+    plot_mlr_diagnostics,
+    plot_mlr_feature_importance,
     plot_mlr_forecast_curve,
     plot_soil_water_profile,
     plot_war_room_trend,
@@ -626,6 +628,30 @@ with tab2:
         "成功將多重共線性 Max VIF 從 50.08 降至 2.15；另若納入插秧日齡 DAT，其係數為 "
         f"`{mlr_with_dat['coefs'][3]:.4f}`（p={mlr_with_dat['coef_table'].loc[3, 'p 值']:.4f}），實證印證農試所 113 年報「二期作需水隨生育期往秋冬遞減」。"
     )
+
+    st.markdown("### 📊 多元線性回歸（MLR）視覺化圖表（擬合散佈、殘差診斷與因子權重）")
+    mlr_view_mode = st.radio(
+        "選擇欲檢視之回歸模型與樣本集",
+        [
+            f"核心 MLR（滑動 24h 全樣本，N={mlr_core['n']}，R²={mlr_core['r2']:.3f}）",
+            f"嚴格獨立 24h 驗證樣本（N={mlr_indep['n']}，R²={mlr_indep['r2']:.3f}）",
+            f"含插秧日齡 DAT 模型（N={mlr_with_dat['n']}，R²={mlr_with_dat['r2']:.3f}）",
+        ],
+        horizontal=True,
+    )
+    if "嚴格獨立" in mlr_view_mode:
+        active_mlr_plot = mlr_indep
+        active_mlr_sub = "嚴格獨立 24h 非重疊樣本"
+    elif "DAT" in mlr_view_mode:
+        active_mlr_plot = mlr_with_dat
+        active_mlr_sub = "納入插秧日齡 DAT"
+    else:
+        active_mlr_plot = mlr_core
+        active_mlr_sub = "24h AWD 全樣本"
+
+    st.plotly_chart(plot_mlr_diagnostics(active_mlr_plot, active_mlr_sub), use_container_width=True)
+    st.plotly_chart(plot_mlr_feature_importance(active_mlr_plot), use_container_width=True)
+    st.caption("💡 提示：滑鼠移至任一圖表右上角點擊「📷 相機圖示（Download plot as a png）」，即可直接下載高解析度回歸圖表插入簡報或報告。")
 
     st.divider()
 
