@@ -99,6 +99,27 @@ st.markdown(
         padding: 0.85rem 1rem;
         box-shadow: 0 2px 6px rgba(0,0,0,0.03);
     }
+    /* Prevent metric truncation (...) when sidebar is expanded */
+    div[data-testid="stMetricValue"] {
+        font-size: 1.45rem !important;
+        white-space: normal !important;
+        overflow-wrap: break-word !important;
+        overflow: visible !important;
+        text-overflow: unset !important;
+        line-height: 1.25 !important;
+    }
+    div[data-testid="stMetricLabel"] p,
+    div[data-testid="stMetricDelta"] > div {
+        white-space: normal !important;
+        overflow-wrap: break-word !important;
+        overflow: visible !important;
+        text-overflow: unset !important;
+    }
+    /* Prevent button text clipping */
+    button[kind="secondary"] p, button[kind="primary"] p {
+        white-space: normal !important;
+        line-height: 1.25 !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -169,24 +190,23 @@ if "slurry_k" not in st.session_state:
 with st.sidebar:
     st.markdown("## 🌾 全局案場與參數設定")
 
-    # Quick Presentation Demo Scenarios
+    # Quick Presentation Demo Scenarios (1 full-width button per row so sidebar text never truncates)
     st.caption("🎯 期末簡報一鍵情境演繹（Live Demo）")
-    dc1, dc2, dc3 = st.columns(3)
-    if dc1.button("分櫱補沼液", use_container_width=True, help="DAT=31 分櫱盛期，水位 -5 cm"):
+    if st.button("🌱 情境 A：分櫱盛期補沼液 (DAT 31)", use_container_width=True, help="DAT=31 分櫱盛期，水位 -5 cm"):
         st.session_state.dat = 31
         st.session_state.curr_cm = -5.0
         st.session_state.target_cm = 4.0
         st.session_state.soil_ec = 0.22
         st.session_state.soil_ph = 7.1
         st.rerun()
-    if dc2.button("登熟鎖閥", use_container_width=True, help="DAT=75 登熟期，強制純清水保米質"):
+    if st.button("🌾 情境 B：登熟期鎖閥純清水 (DAT 75)", use_container_width=True, help="DAT=75 登熟期，強制純清水保米質"):
         st.session_state.dat = 75
         st.session_state.curr_cm = -7.0
         st.session_state.target_cm = 8.0
         st.session_state.soil_ec = 0.24
         st.session_state.soil_ph = 7.2
         st.rerun()
-    if dc3.button("高鹼鎖閥", use_container_width=True, help="pH=8.3 氨揮發風暴強制鎖死沼液"):
+    if st.button("⚠️ 情境 C：高鹼氨揮發鎖閥 (pH 8.3)", use_container_width=True, help="pH=8.3 氨揮發風暴強制鎖死沼液"):
         st.session_state.dat = 31
         st.session_state.curr_cm = -5.0
         st.session_state.target_cm = 5.0
@@ -264,7 +284,20 @@ with st.sidebar:
     )
 
     with st.expander("🤖 進階：串接即時 Gemini API（選填）", expanded=False):
-        gemini_api_key = st.text_input("Gemini API Key", type="password", placeholder="留空即免費使用本地專家引擎")
+        secret_key = ""
+        try:
+            secret_key = str(st.secrets.get("GEMINI_API_KEY", ""))
+        except Exception:
+            secret_key = ""
+        if secret_key:
+            st.success("✅ 已自動載入雲端 Secrets 金鑰")
+        gemini_api_key_input = st.text_input(
+            "Gemini API Key",
+            type="password",
+            placeholder="貼上 AIza... 金鑰（選填）",
+            help="留空即免費使用本地專家引擎；也可於 Streamlit Cloud Secrets 設定 GEMINI_API_KEY",
+        )
+        gemini_api_key = gemini_api_key_input.strip() if gemini_api_key_input.strip() else secret_key
         gemini_model = st.selectbox("Gemini 模型", ["gemini-2.5-flash", "gemini-2.5-pro"])
 
 
@@ -390,17 +423,21 @@ with tab1:
         )
         st.session_state.soil_ph = soil_ph
 
-        # Slurry presets
-        sp1, sp2, sp3 = st.columns([1.2, 1.2, 1.0])
-        if sp1.button("台宇實測低濃 (TN 113/K 127)", use_container_width=True):
+        # Slurry presets (2 full-width cols + checkbox below so labels never clip)
+        sp1, sp2 = st.columns(2)
+        if sp1.button("台宇實測低濃 (TN 113)", use_container_width=True):
             st.session_state.slurry_tn = 113.0
             st.session_state.slurry_k = 127.0
             st.rerun()
-        if sp2.button("典型高濃沼液 (TN 600/K 450)", use_container_width=True):
+        if sp2.button("典型高濃沼液 (TN 600)", use_container_width=True):
             st.session_state.slurry_tn = 600.0
             st.session_state.slurry_k = 450.0
             st.rerun()
-        force_pure_slurry = sp3.checkbox("純沼液模式", value=False, help="於安全無鎖閥時強制全量施灌低濃發酵原液")
+        force_pure_slurry = st.checkbox(
+            "啟用純沼液施灌模式（僅限無鎖閥時全量施灌低濃發酵原液）",
+            value=False,
+            help="於安全無鎖閥時強制全量施灌低濃發酵原液",
+        )
 
         c_sn1, c_sn2, c_sn3 = st.columns(3)
         slurry_tn = c_sn1.number_input("沼液 TN (ppm)", 10.0, 2000.0, float(st.session_state.slurry_tn), step=5.0)
@@ -476,27 +513,28 @@ with tab1:
             use_container_width=True,
         )
 
-        # 4 Output KPI cards
-        k1, k2, k3, k4 = st.columns(4)
-        k1.metric(
+        # 4 Output KPI cards arranged as 2x2 grid so values never clip when sidebar is open
+        kr1_c1, kr1_c2 = st.columns(2)
+        kr1_c1.metric(
             "建議總灌注水量",
             f"{mix_res['total_m3']:.2f} m³",
-            f"{vol_res['calibrated_vol_l']:,.0f} 公升 (×{topo_factor:.2f})",
+            f"{vol_res['calibrated_vol_l']:,.0f} 公升（微地形 ×{topo_factor:.2f}）",
         )
-        k2.metric(
+        kr1_c2.metric(
             "最佳水肥配比",
             mix_res["medium_short"],
-            f"沼液 {mix_res['slurry_m3']:.2f} t｜清水 {mix_res['water_m3']:.2f} t",
+            f"沼液 {mix_res['slurry_m3']:.2f} t ｜ 清水 {mix_res['water_m3']:.2f} t",
         )
-        k3.metric(
-            "單次減碳與養分",
+        kr2_c1, kr2_c2 = st.columns(2)
+        kr2_c1.metric(
+            "單次減碳與養分貢獻",
             f"+{mix_res['co2e_total_kg']:.2f} kg CO₂e",
-            f"N {mix_res['n_kg']:.2f}｜K₂O {mix_res['k2o_kg']:.2f} kg",
+            f"純氮 {mix_res['n_kg']:.2f} kg ｜ 氧化鉀 {mix_res['k2o_kg']:.2f} kg",
         )
-        k4.metric(
-            "預估開泵時間",
-            f"清 {mix_res['water_pump_min']:.0f} 分",
-            f"沼液泵 {mix_res['slurry_pump_min']:.0f} 分｜混 EC {mix_res['mix_ec']:.2f}",
+        kr2_c2.metric(
+            "預估開泵作業時間",
+            f"清 {mix_res['water_pump_min']:.0f} 分 / 沼 {mix_res['slurry_pump_min']:.0f} 分",
+            f"混灌後預估 EC {mix_res['mix_ec']:.2f} mS/cm",
         )
 
         st.caption(f"🔧 求解狀態：`{mix_res['solver_status']}` ｜ 生效約束：**{mix_res['binding_constraint']}**")
@@ -551,19 +589,19 @@ with tab1:
 with tab2:
     st.subheader("📈 多元線性回歸（MLR）水位流失速率模型與下次補水預測（目標 1、4）")
 
-    # Top MLR model stats
-    ms1, ms2, ms3, ms4, ms5 = st.columns(5)
-    ms1.metric("AWD 滑動視窗 R²", f"{mlr_core['r2']:.4f}", f"Adj R² = {mlr_core['adj_r2']:.4f} (N={mlr_core['n']})")
-    ms2.metric("嚴格獨立 24h 驗證 R²", f"{mlr_indep['r2']:.4f}", f"RMSE = {mlr_indep['rmse']:.3f} cm/日 (N={mlr_indep['n']})")
-    ms3.metric("最大共線性 Max VIF", f"{mlr_core['max_vif']:.2f}", "遠低於警戒值 5.0 ✅")
-    ms4.metric("F 檢定 p 值", f"{mlr_core['f_pval']:.2e}", f"F = {mlr_core['f_stat']:.1f}")
-
+    # Top MLR model stats (3 + 2 layout to prevent clipping when sidebar is expanded)
     bt_df, bt_summary = run_episode_backtest(sensor_df, mlr_core)
-    ms5.metric(
-        "補水時間誤差降幅",
+    ms_r1 = st.columns(3)
+    ms_r1[0].metric("AWD 滑動視窗 R²", f"{mlr_core['r2']:.4f}", f"Adj R² = {mlr_core['adj_r2']:.4f} (N={mlr_core['n']})")
+    ms_r1[1].metric("嚴格獨立 24h 驗證 R²", f"{mlr_indep['r2']:.4f}", f"RMSE = {mlr_indep['rmse']:.3f} cm/日 (N={mlr_indep['n']})")
+    ms_r1[2].metric(
+        "補水時間預測誤差降幅",
         f"-{bt_summary['error_reduction_pct']:.1f}%",
-        f"MAE {bt_summary['gas_mae_days']:.2f}d → {bt_summary['mlr_mae_days']:.2f}d",
+        f"MAE {bt_summary['gas_mae_days']:.2f} 天 ➔ {bt_summary['mlr_mae_days']:.2f} 天",
     )
+    ms_r2 = st.columns(2)
+    ms_r2[0].metric("最大共線性指標 Max VIF", f"{mlr_core['max_vif']:.2f}", "遠低於警戒值 5.0（結構穩健）")
+    ms_r2[1].metric("整體模型顯著性 F 檢定", f"F = {mlr_core['f_stat']:.1f}", f"p 值 = {mlr_core['f_pval']:.2e}（極高度顯著）")
 
     c_eq = mlr_core["coefs"]
     st.latex(
@@ -634,16 +672,14 @@ with tab2:
 
     st.divider()
 
-    # Backtest + Coefficient Table
-    bt_col1, bt_col2 = st.columns([1.25, 1.0], gap="large")
-    with bt_col1:
-        st.plotly_chart(plot_episode_backtest(bt_df), use_container_width=True)
-    with bt_col2:
-        st.markdown("#### 📋 即時 OLS 迴歸係數與共線性檢定表")
-        show_dat_opt = st.checkbox("於檢定表中納入 DAT（驗證農試所二期作遞減趨勢）", value=False)
-        tbl_show = mlr_with_dat["coef_table"].copy() if show_dat_opt else mlr_core["coef_table"].copy()
-        tbl_show["p 值"] = tbl_show["p 值"].apply(lambda x: f"{x:.2e}")
-        st.dataframe(tbl_show, use_container_width=True, hide_index=True)
+    # Backtest chart full-width, then Coefficient table cleanly below (prevents narrow-column clipping)
+    st.plotly_chart(plot_episode_backtest(bt_df), use_container_width=True)
+
+    st.markdown("#### 📋 即時 OLS 迴歸係數與共線性檢定表")
+    show_dat_opt = st.checkbox("於檢定表中納入 DAT（驗證農試所二期作遞減趨勢）", value=False)
+    tbl_show = mlr_with_dat["coef_table"].copy() if show_dat_opt else mlr_core["coef_table"].copy()
+    tbl_show["p 值"] = tbl_show["p 值"].apply(lambda x: f"{x:.2e}")
+    st.dataframe(tbl_show, use_container_width=True, hide_index=True)
 
     with st.expander("🔍 查看 7 次真實 AWD 循環回測明細與 4 次觸底盲區虛擬水位重建", expanded=True):
         st.markdown("##### 1. 7 次實測循環回測（原 GAS 定速 vs. 新 MLR）")
@@ -716,16 +752,15 @@ with tab4:
     ablation_df = run_ablation_study(awd_win24)
     cv_df = compute_sensor_cv_audit(sensor_df)
 
-    ab_col1, ab_col2 = st.columns([1.25, 1.0], gap="large")
-    with ab_col1:
-        st.plotly_chart(plot_ablation_bar(ablation_df), use_container_width=True)
-    with ab_col2:
-        st.markdown("#### 🔬 10 月 AWD 各感測欄位變異係數 (CV%) 實測稽核")
-        st.dataframe(cv_df, use_container_width=True, hide_index=True)
-        st.warning(
-            "**關鍵證據**：`土壤濕度 (SoilMoist)` 在整個 10 月 AWD 劇烈落乾期間變異係數僅 **1.0–1.3%**（鎖死於 36–38%），"
-            "與水位幾乎零相關；而 `埋設式 pH` 與衰退速率無關（$p=0.845$）。反觀移除 `EC` 後模型 $\\text{Adj }R^2$ 立即崩跌 **-0.094**。"
-        )
+    # Full-width ablation chart + full-width CV audit table so neither chart labels nor table columns clip!
+    st.plotly_chart(plot_ablation_bar(ablation_df), use_container_width=True)
+
+    st.markdown("#### 🔬 10 月 AWD 各感測欄位變異係數 (CV%) 與水位相關性實測稽核")
+    st.dataframe(cv_df, use_container_width=True, hide_index=True)
+    st.warning(
+        "**關鍵證據**：`土壤濕度 (SoilMoist)` 在整個 10 月 AWD 劇烈落乾期間變異係數僅 **1.0–1.3%**（鎖死於 36–38%），"
+        "與水位幾乎零相關；而 `埋設式 pH` 與衰退速率無關（$p=0.845$）。反觀移除 `EC` 後模型 $\\text{Adj }R^2$ 立即崩跌 **-0.094**。"
+    )
 
     st.divider()
 
