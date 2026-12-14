@@ -60,12 +60,12 @@ def plot_soil_water_profile(
         fig.add_hline(y=curr_cm, line_dash="dashdot", line_color="#6B7280", line_width=1.5, annotation_text=f"實體感測器卡死下限 ({curr_cm:+.1f} cm)", annotation_position="top right")
 
     fig.update_layout(
-        title="即時田間土壤剖面與水位示意圖",
+        title=dict(text="即時田間土壤剖面與水位示意圖", x=0.0, y=0.96, font=dict(size=15)),
         yaxis=dict(title="相對土面水位 (cm)", range=[-22, 17], zeroline=False),
         xaxis=dict(title=""),
         showlegend=False,
         height=390,
-        margin=dict(l=40, r=20, t=45, b=20),
+        margin=dict(l=50, r=20, t=55, b=25),
         plot_bgcolor="white",
     )
     return fig
@@ -130,13 +130,13 @@ def plot_mlr_forecast_curve(
     fig.add_hline(y=-15, line_dash="dash", line_color="#DC2626", line_width=2, annotation_text="Safe AWD 紅線 (-15 cm)")
 
     fig.update_layout(
-        title="MLR 兩階段水位消退與下次補水時程預測（表水 ➔ 土下孔隙／盲區）",
+        title=dict(text="MLR 兩階段水位消退與下次補水時程預測（表水 ➔ 土下孔隙／盲區）", x=0.0, y=0.97, font=dict(size=14)),
         xaxis_title="預測時間",
         yaxis_title="相對土面水位 (cm)",
         yaxis=dict(range=[min(-18, float(y_mid.min()) - 1), max(12, v0 + 2)]),
-        height=380,
-        margin=dict(l=45, r=20, t=45, b=35),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        height=410,
+        margin=dict(l=50, r=20, t=80, b=40),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0),
         plot_bgcolor="white",
     )
     return fig
@@ -144,33 +144,37 @@ def plot_mlr_forecast_curve(
 
 def plot_episode_backtest(bt_df: pd.DataFrame) -> go.Figure:
     """Grouped bar chart comparing Actual vs Old GAS (3.0 cm/d) vs New MLR across Oct AWD cycles."""
+    short_x = [
+        lbl.replace("FD-", "").replace(" Cycle ", " C").replace(" (", "<br>(")
+        for lbl in bt_df["循環事件"]
+    ]
     fig = go.Figure()
     fig.add_trace(go.Bar(
         name="實際落乾耗時 (天)",
-        x=bt_df["循環事件"],
+        x=short_x,
         y=bt_df["實際耗時 (天)"],
         marker_color="#1E293B",
     ))
     fig.add_trace(go.Bar(
         name="原 GAS 固定速率 3.0 (天)",
-        x=bt_df["循環事件"],
+        x=short_x,
         y=bt_df["GAS 定速預測 (天)"],
         marker_color="#94A3B8",
     ))
     fig.add_trace(go.Bar(
         name="新 MLR 動態模型預測 (天)",
-        x=bt_df["循環事件"],
+        x=short_x,
         y=bt_df["MLR 預測 (天)"],
         marker_color="#16A34A",
     ))
     fig.update_layout(
-        title="10 月實測 AWD 循環回測：新 MLR 動態模型 vs. 原 GAS 固定速率",
+        title=dict(text="10 月實測 AWD 循環回測：新 MLR 動態模型 vs. 原 GAS 固定速率", x=0.0, y=0.97, font=dict(size=14)),
         barmode="group",
         yaxis_title="達到補水／觸底耗時 (天)",
-        xaxis_tickangle=-20,
-        height=370,
-        margin=dict(l=40, r=20, t=45, b=85),
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        xaxis=dict(tickangle=0, tickfont=dict(size=11)),
+        height=410,
+        margin=dict(l=50, r=20, t=85, b=65),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0),
         plot_bgcolor="white",
     )
     return fig
@@ -209,48 +213,61 @@ def plot_field_comparison_timeseries(df: pd.DataFrame) -> go.Figure:
     fig.update_yaxes(title_text="相對土面水位 (cm)", row=1, col=1)
     fig.update_yaxes(title_text="EC (mS/cm)", row=2, col=1)
     fig.update_layout(
-        height=520,
-        margin=dict(l=45, r=20, t=45, b=35),
-        legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="right", x=1),
+        height=560,
+        margin=dict(l=50, r=20, t=80, b=40),
+        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0.0),
         plot_bgcolor="white",
     )
     return fig
 
 
 def plot_ablation_bar(ablation_df: pd.DataFrame) -> go.Figure:
-    """Goal 3 sensor ablation chart showing Adj R² retention vs Max VIF drop."""
+    """Goal 3 sensor ablation chart showing Adj R² retention vs Max VIF drop with non-overlapping labels."""
+    short_labels = [
+        "1. 全感測器<br>(10變數)",
+        "2. 刪土壤濕度<br>(9變數)",
+        "3. 刪濕度+pH<br>(8變數)",
+        "4. 刪濕度+pH+土溫<br>(7變數)",
+        "5. 精簡核心<br>(水位+EC)",
+        "6. 僅留水位計<br>(移除EC)",
+    ]
+    x_vals = short_labels[: len(ablation_df)]
     fig = make_subplots(specs=[[{"secondary_y": True}]])
     colors = ["#64748B", "#64748B", "#64748B", "#0EA5E9", "#16A34A", "#DC2626"]
     fig.add_trace(
         go.Bar(
-            x=ablation_df["模型配置"],
+            x=x_vals,
             y=ablation_df["Adj R²"],
             name="調整後決定係數 Adj R²",
             marker_color=colors[: len(ablation_df)],
             text=[f"{v:.3f}" for v in ablation_df["Adj R²"]],
             textposition="outside",
+            customdata=ablation_df["模型配置"],
+            hovertemplate="%{customdata}<br>Adj R²：%{y:.4f}<extra></extra>",
         ),
         secondary_y=False,
     )
     fig.add_trace(
         go.Scatter(
-            x=ablation_df["模型配置"],
+            x=x_vals,
             y=ablation_df["Max VIF"],
             name="最大共線性指標 Max VIF",
             mode="lines+markers",
             line=dict(color="#EA580C", width=2.5),
             marker=dict(size=8),
+            customdata=ablation_df["模型配置"],
+            hovertemplate="%{customdata}<br>Max VIF：%{y:.2f}<extra></extra>",
         ),
         secondary_y=True,
     )
     fig.update_yaxes(title_text="Adj R²（越高越精準）", range=[0.5, 0.85], secondary_y=False)
-    fig.update_yaxes(title_text="Max VIF（< 5 為佳）", secondary_y=True)
+    fig.update_yaxes(title_text="Max VIF（< 5 為佳）", range=[0, 56], secondary_y=True)
+    fig.update_xaxes(tickangle=0, tickfont=dict(size=11))
     fig.update_layout(
-        title="感測器逐步刪減消融實驗：證實「水位計 + EC」為最佳性價比核心",
-        xaxis_tickangle=-18,
-        height=390,
-        margin=dict(l=45, r=45, t=50, b=95),
-        legend=dict(orientation="h", yanchor="bottom", y=1.03, xanchor="right", x=1),
+        title=dict(text="感測器逐步刪減消融實驗：證實「水位計 + EC」為最佳性價比核心", x=0.0, y=0.97, font=dict(size=14)),
+        height=430,
+        margin=dict(l=55, r=55, t=88, b=60),
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0),
         plot_bgcolor="white",
     )
     return fig
@@ -296,9 +313,9 @@ def plot_war_room_trend(trend_df: pd.DataFrame) -> go.Figure:
     fig.update_yaxes(title_text="EC (dS/m)", range=[0.08, 0.45], row=2, col=1, secondary_y=False)
     fig.update_yaxes(title_text="pH / 溫度 (°C)", row=2, col=1, secondary_y=True)
     fig.update_layout(
-        height=520,
-        margin=dict(l=45, r=45, t=45, b=35),
-        legend=dict(orientation="h", yanchor="bottom", y=1.04, xanchor="right", x=1),
+        height=560,
+        margin=dict(l=50, r=50, t=80, b=40),
+        legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0.0),
         plot_bgcolor="white",
     )
     return fig
