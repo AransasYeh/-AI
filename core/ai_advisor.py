@@ -40,6 +40,17 @@ def generate_rule_based_briefing(
         )
     )
 
+    infil_line = (
+        f"\n* **法規入滲時間檢核**：{mix_res['infil_note']}"
+        if mix_res.get("infil_constraint_active")
+        else ""
+    )
+    slurry_run_str = (
+        f"**{mix_res['effective_slurry_pump_min']:.0f} 分鐘**（節流至 ≤ `{mix_res['safe_slurry_flow_m3_hr']:.2f} m³/hr`）"
+        if (mix_res.get("infil_constraint_active") and not mix_res.get("infil_compliant", True))
+        else f"**{mix_res['slurry_pump_min']:.0f} 分鐘**"
+    )
+
     return f"""### 🧠 AI 農藝專家情勢綜合診斷報告
 
 #### 1. 物候生理與水分逆境評估
@@ -55,11 +66,11 @@ def generate_rule_based_briefing(
 #### 3. 線性規劃水肥配比與減碳審核（{area_fen:.3f} 分地 / {area_m2:,.1f} m²）
 * **決策狀態**：`{mix_res['solver_status']}`（約束條件：{mix_res['binding_constraint']}）。
 * **防護罩稽核**：{lock_text}。
-* **最佳灌注處方**：總需水量 **{mix_res['total_m3']:.2f} m³** ＝ **沼液 {mix_res['slurry_m3']:.2f} 公噸 ＋ 清水 {mix_res['water_m3']:.2f} 公噸**（配比 `{mix_res['ratio_label']}`，混灌後 EC 預估 `{mix_res['mix_ec']:.2f} mS/cm`）。
+* **最佳灌注處方**：總需水量 **{mix_res['total_m3']:.2f} m³** ＝ **沼液 {mix_res['slurry_m3']:.2f} 公噸 ＋ 清水 {mix_res['water_m3']:.2f} 公噸**（配比 `{mix_res['ratio_label']}`，混灌後 EC 預估 `{mix_res['mix_ec']:.2f} mS/cm`）。{infil_line}
 * **養分與減碳貢獻**：單次提供純氮 **{mix_res['n_kg']:.3f} kg**、氧化鉀 **{mix_res['k2o_kg']:.3f} kg**，等氮替代化肥與節電共減碳 **+{mix_res['co2e_total_kg']:.2f} kg CO₂e**。
 
 #### 4. 現場致動器操作與下次補水排程指令
-* **本次開泵作業**：清水抽水馬達開啟約 **{mix_res['water_pump_min']:.0f} 分鐘**；沼液計量泵開啟約 **{mix_res['slurry_pump_min']:.0f} 分鐘**。
+* **本次開泵作業**：清水抽水馬達開啟約 **{mix_res['water_pump_min']:.0f} 分鐘**；沼液計量泵開啟約 {slurry_run_str}。
 * **下一次補水預警**：若依目前條件自然落乾，預計於 **{forecast['time_to_trigger'].strftime('%Y/%m/%d %H:%M')}**（約 **{forecast['days_to_trigger']:.1f} 天後**，信賴區間 `{forecast['days_to_trigger_early']:.1f}–{forecast['days_to_trigger_late']:.1f}` 天）到達觸發線 `{stage_cfg['trigger_cm']:+.1f} cm`，建議介質為 **{mix_res['medium_short']}**。
 """
 
@@ -130,7 +141,7 @@ def generate_daily_work_order_md(
 - **建議介質與配比**：**{mix_res['ratio_label']}**
 - **總灌注水量**：**{mix_res['total_m3']:.2f} m³**（{mix_res['total_m3']*1000:,.0f} 公升）
   - 清水抽水馬達：**{mix_res['water_m3']:.2f} 公噸** ➔ 預計開啟 **{mix_res['water_pump_min']:.0f} 分鐘**
-  - 沼液計量泵浦：**{mix_res['slurry_m3']:.2f} 公噸** ➔ 預計開啟 **{mix_res['slurry_pump_min']:.0f} 分鐘**
+  - 沼液計量泵浦：**{mix_res['slurry_m3']:.2f} 公噸** ➔ 預計開啟 **{mix_res.get('effective_slurry_pump_min', mix_res['slurry_pump_min']):.0f} 分鐘**{f"（法規防逕流節流至 ≤ {mix_res['safe_slurry_flow_m3_hr']:.2f} m³/hr）" if (mix_res.get('infil_constraint_active') and not mix_res.get('infil_compliant', True)) else ""}
 - **養分與減碳紀錄**：純氮 {mix_res['n_kg']:.3f} kg｜氧化鉀 {mix_res['k2o_kg']:.3f} kg｜減碳 +{mix_res['co2e_total_kg']:.2f} kg CO₂e
 
 ---

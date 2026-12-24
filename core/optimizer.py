@@ -4,7 +4,43 @@ from typing import Dict, Any, List, Tuple
 import numpy as np
 from scipy.optimize import linprog
 
-from .constants import DEFAULT_SLURRY_LAB, QIAN_2023_GHG_PARAMS, get_stage_by_dat
+from .constants import DEFAULT_SLURRY_LAB, NH3_TO_TN_MODES, QIAN_2023_GHG_PARAMS, get_stage_by_dat
+
+
+def estimate_tn_from_ammonia(
+    nh3_n_ppm: float,
+    mode: str = "aerated_lit",
+    pre_dilution_ratio: float = 1.0,
+) -> Dict[str, Any]:
+    """
+    Estimate Slurry Total Nitrogen (TN, mg/L = ppm) from real-time Ammonia-N (NH3-N) sensor readings.
+    Background (2026-12-24 consulting meeting):
+      - Regulatory & agronomic fertigation limits are defined on Total Nitrogen (TN), which lab-tests
+        only once every ~5 years, whereas inline NH3-N probes enable real-time monitoring.
+      - For aerobically aerated biogas slurry, NH3-N accounts for ~40%–60% of TN (nitrification + volatilization).
+      - Consultant empirical field validation (10/11): NH3-N adjusted to ~45 ppm entering paddy (1:1 mix)
+        -> estimated TN = 75–113 ppm, aligning closely with Eurofins lab report (113 ppm).
+      - Conservative safety value (TN_high) is recommended for LP optimization so N limits are never exceeded.
+    """
+    cfg = NH3_TO_TN_MODES.get(mode, NH3_TO_TN_MODES["aerated_lit"])
+    eff_nh3 = max(0.0, float(nh3_n_ppm)) * max(1.0, float(pre_dilution_ratio))
+
+    tn_low = eff_nh3 / cfg["nh3_frac_high"]
+    tn_mid = eff_nh3 / cfg["nh3_frac_mid"]
+    tn_high = eff_nh3 / cfg["nh3_frac_low"]  # Conservative upper bound (protects against N over-application)
+
+    return {
+        "mode": mode,
+        "mode_label": cfg["label"],
+        "nh3_measured_ppm": round(float(nh3_n_ppm), 1),
+        "effective_nh3_ppm": round(eff_nh3, 1),
+        "tn_low_ppm": round(tn_low, 1),
+        "tn_mid_ppm": round(tn_mid, 1),
+        "tn_high_ppm": round(tn_high, 1),
+        "tn_recommended_ppm": round(tn_high, 1),  # Conservative default for LP safety
+        "multiplier_range": f"×{1.0 / cfg['nh3_frac_high']:.2f} ～ ×{1.0 / cfg['nh3_frac_low']:.2f}",
+        "description": cfg["description"],
+    }
 
 
 def calculate_water_volume(
@@ -303,6 +339,8 @@ def solve_irrigation_mix(
     force_pure_slurry: bool = False,
     pump_water_m3_hr: float = 18.0,
     pump_slurry_m3_hr: float = 12.0,
+    enforce_min_infil_hr: bool = False,
+    min_infil_hr: float = 1.0,
 ) -> Dict[str, Any]:
     """
     Solve optimal Biogas Slurry (Vs) + Fresh Water (Vw) allocation via SciPy HiGHS Linear Programming.
@@ -312,6 +350,9 @@ def solve_irrigation_mix(
       2. Vs * (TN_ppm / 1000) <= max_N_kg  (Stage nitrogen mass balance)
       3. Vs * slurry_ec + Vw * water_ec <= mix_ec_cap * total_vol_m3
       4. 0 <= Vs <= total_vol_m3, 0 <= Vw <= total_vol_m3
+      5. Optional Regulatory Min Infiltration / Application Duration Constraint (default >= 1.0 hr):
+         Ensures slurry is applied/infiltrated over at least `min_infil_hr` hours to prevent surface runoff.
+         If default pump flow would finish faster, outputs safe throttled flow rate Q_safe = Vs / min_infil_hr.
     """
     area_ha = area_m2 / 10000.0
     max_n_kg = stage_cfg["max_n_kg_ha"] * area_ha
@@ -332,6 +373,11 @@ def solve_irrigation_mix(
             "co2e_total_kg": 0.0,
             "water_pump_min": 0.0,
             "slurry_pump_min": 0.0,
+            "effective_slurry_pump_min": 0.0,
+            "safe_slurry_flow_m3_hr": pump_slurry_m3_hr,
+            "infil_constraint_active": enforce_min_infil_hr,
+            "infil_compliant": True,
+            "infil_note": "本次無需補水或施灌沼液。",
             "solver_status": "無需進水",
             "binding_constraint": "水位高於目標無需補水",
         }
@@ -410,6 +456,30 @@ def solve_irrigation_mix(
     water_pump_min = (vw / pump_water_m3_hr) * 60.0 if pump_water_m3_hr > 0 else 0.0
     slurry_pump_min = (vs / pump_slurry_m3_hr) * 60.0 if pump_slurry_m3_hr > 0 else 0.0
 
+    # Regulatory minimum infiltration / application duration check (configurable placeholder pending exact statute)
+    min_infil_min = max(0.0, float(min_infil_hr)) * 60.0
+    effective_slurry_pump_min = slurry_pump_min
+    safe_slurry_flow_m3_hr = pump_slurry_m3_hr
+    infil_compliant = True
+    infil_note = "未啟用法規最小入滲時間約束，或本次為純清水無需沼液入滲管制。"
+
+    if enforce_min_infil_hr and vs > 1e-4 and min_infil_min > 0:
+        if slurry_pump_min < min_infil_min:
+            infil_compliant = False
+            safe_slurry_flow_m3_hr = vs / float(min_infil_hr)
+            effective_slurry_pump_min = min_infil_min
+            infil_note = (
+                f"⚠️ 原泵浦全速僅需 {slurry_pump_min:.1f} 分鐘（低於法規下限 {min_infil_min:.0f} 分鐘），"
+                f"已觸發防逕流限速：請將沼液進水流量調降／分段節流至 ≤ {safe_slurry_flow_m3_hr:.2f} m³/hr，"
+                f"確保沼液完整緩慢入滲 ≥ {min_infil_hr:.1f} 小時（待顧問公司補齊最終條文後可微調門檻）。"
+            )
+            binding = f"{binding} ＋ 法規入滲 ≥ {min_infil_hr:.1f} hr 節流約束"
+        else:
+            infil_compliant = True
+            infil_note = (
+                f"✅ 沼液施灌歷時 {slurry_pump_min:.1f} 分鐘（≥ 法規下限 {min_infil_min:.0f} 分鐘），符合緩慢入滲防逕流規定。"
+            )
+
     return {
         "total_m3": round(total_vol_m3, 2),
         "slurry_m3": round(vs, 2),
@@ -425,6 +495,11 @@ def solve_irrigation_mix(
         "co2e_total_kg": round(co2e_total_kg, 2),
         "water_pump_min": round(water_pump_min, 1),
         "slurry_pump_min": round(slurry_pump_min, 1),
+        "effective_slurry_pump_min": round(effective_slurry_pump_min, 1),
+        "safe_slurry_flow_m3_hr": round(safe_slurry_flow_m3_hr, 2),
+        "infil_constraint_active": enforce_min_infil_hr,
+        "infil_compliant": infil_compliant,
+        "infil_note": infil_note,
         "solver_status": solver_status,
         "binding_constraint": binding,
     }

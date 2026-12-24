@@ -7,7 +7,9 @@
     "baseline_area_fen": 0.198,
     "fen_to_m2": 969.92,
     "carbon_methodology": "AL-TMS0001",
-    "data_synced_to": "2026-11-20 13:30"
+    "water_saving_baseline": "9 月傳統淹水對照期",
+    "sensor_burial_depth_cm": 10.0,
+    "data_synced_to": "2026-12-21 23:00"
   },
   "eurofins_lab_report": {
     "report_no": "AR-26-X4-011551-01(B)",
@@ -74,7 +76,7 @@
       "water_t": 0.00,
       "tn_ppm": 113.0,
       "k_ppm": 127.0,
-      "note_template": "分櫱盛期淺水補灌沼液促有效分櫱，補充純氮 {n_kg:.2f} kg（註：顧問報告另註記高濃批次 188 ppm）。"
+      "note_template": "分櫱盛期淺水補灌沼液促有效分櫱，統一採台宇 113 ppm 基準補充純氮 {n_kg:.2f} kg（註：顧問舊報告 188 ppm 為 3–5 年前舊監測值；當日實測氨氮 45 ppm 1:1 混灌推估總氮 75–113 ppm）。"
     },
     {
       "date": "2026-10-21",
@@ -152,7 +154,7 @@
       "water_t": 1.20,
       "tn_ppm": 113.0,
       "k_ppm": 127.0,
-      "note_template": "低濃尾批沼液資源化消納（純氮 {n_kg:.2f} kg），隨後登熟期全面鎖閥改純清水保米質。"
+      "note_template": "低濃尾批沼液資源化消納（純氮 {n_kg:.2f} kg）；註：11/17–11/23 期間田間出現鼴鼠挖洞致水分異常急漏，MLR 訓練集已自動標註並剔除此區間。"
     },
     {
       "date": "2026-11-20",

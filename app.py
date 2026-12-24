@@ -18,12 +18,14 @@ from core.constants import (
     EMERGENCY_PROTOCOLS,
     FEN_TO_M2,
     HA_TO_M2,
+    NH3_TO_TN_MODES,
     SOIL_TEXTURES,
     get_stage_by_dat,
 )
 from core.optimizer import (
     calculate_seasonal_ghg_qian2023,
     calculate_water_volume,
+    estimate_tn_from_ammonia,
     evaluate_safety_alerts,
     solve_irrigation_mix,
 )
@@ -32,6 +34,7 @@ from core.mlr_engine import (
     detect_blind_zone_events,
     extract_recession_windows,
     fit_ols,
+    generate_rolling_schedule,
     load_and_clean_sensor_data,
     predict_two_stage_irrigation_timing,
     run_ablation_study,
@@ -362,8 +365,8 @@ if not st.session_state.entered_app:
     h2.markdown(
         """
         <div class="cover-stat">
-            <div class="cover-stat-val">-68.8%</div>
-            <div class="cover-stat-lbl">📈 MLR 補水誤差降幅</div>
+            <div class="cover-stat-val">-34.1%</div>
+            <div class="cover-stat-lbl">📈 全季 15 循環誤差降幅</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -371,8 +374,8 @@ if not st.session_state.entered_app:
     h3.markdown(
         """
         <div class="cover-stat">
-            <div class="cover-stat-val">R² 0.926</div>
-            <div class="cover-stat-lbl">🎯 獨立驗證模型精度</div>
+            <div class="cover-stat-val">R² 0.717</div>
+            <div class="cover-stat-lbl">🎯 全季獨立驗證精度</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -533,19 +536,27 @@ with st.sidebar:
 
 
 # ---------------------------------------------------------------------------
-# Load Sensor Data & Train Live MLR Engine
+# Load Sensor Data & Train Live Full-Season (9/24-12/21) Two-Regime MLR Engine
 # ---------------------------------------------------------------------------
 sensor_df = get_active_sensor_df(uploaded_csvs)
+healed_swaps = int(sensor_df.attrs.get("healed_swap_rows", 0))
+mole_excluded_hrs = int(sensor_df["exclude_reason"].str.contains("mole_burrow", na=False).sum()) if len(sensor_df) else 0
+
+if uploaded_csvs and healed_swaps > 0:
+    st.sidebar.info(f"🛠️ 已自動偵測並修復上傳檔案中 **{healed_swaps}** 筆欄位錯位（water_depth / pH / RSSI）紀錄！")
+
 all_win24 = extract_recession_windows(sensor_df, win_hours=24, step_hours=6)
 awd_win24 = all_win24[all_win24["IsAWD"] == 1.0].copy()
 indep_win24 = extract_recession_windows(sensor_df, win_hours=24, step_hours=24)
 awd_indep24 = indep_win24[indep_win24["IsAWD"] == 1.0].copy()
 
-CORE_MLR_FEATURES = ["StartH_cm", "EC_Excess", "IsFD1082", "IsPostCrack"]
-mlr_core = fit_ols(awd_win24, CORE_MLR_FEATURES)
-mlr_indep = fit_ols(awd_indep24, CORE_MLR_FEATURES)
-mlr_with_dat = fit_ols(awd_win24, ["StartH_cm", "EC_Excess", "DAT", "IsFD1082", "IsPostCrack"])
-bt_df, bt_summary = run_episode_backtest(sensor_df, mlr_core)
+DIAG_MLR_FEATURES = ["StartH_cm", "EC_Excess", "dEC_day", "IsFD1082", "FracSub120", "Crack_x_Sub120"]
+PRED_MLR_FEATURES = ["StartH_cm", "EC_Excess", "IsFD1082", "FracSub120", "Crack_x_Sub120"]
+
+mlr_core = fit_ols(awd_win24, DIAG_MLR_FEATURES)
+mlr_indep = fit_ols(awd_indep24, DIAG_MLR_FEATURES)
+mlr_pred = fit_ols(awd_win24, PRED_MLR_FEATURES)
+bt_df, bt_summary = run_episode_backtest(sensor_df, mlr_pred)
 
 # ---------------------------------------------------------------------------
 # Hero Header Banner
@@ -555,7 +566,7 @@ st.markdown(
     <div class="hero-banner">
         <h1>🌾 智慧水稻 AWD 乾濕交替灌溉與沼液資源化 AI 決策系統</h1>
         <p>
-            雲林縣元長鄉三和段（台南 11 號二期作）｜整合 SciPy 線性規劃 × 實測低共線性 MLR 預測（R²={mlr_core['r2']:.3f} / 獨立驗證 {mlr_indep['r2']:.3f}）× 台灣六大土質水力模型 × 彈性田間 SOP
+            雲林縣元長鄉三和段（台南 11 號二期作）｜SciPy 線性規劃 × 全季兩階段 MLR（R²={mlr_core['r2']:.3f} / 獨立驗證 {mlr_indep['r2']:.3f}，已自動剔除 {mole_excluded_hrs}h 鼴鼠異常）× 氨氮推估總氮 × 滾動排程
             ｜已載入逐時感測 <b>{len(sensor_df):,}</b> 筆（同步至 {hist_data['site_meta']['data_synced_to']}）
         </p>
     </div>
@@ -586,12 +597,12 @@ with tab1:
 
         # Water level controls (Fixes GAS -10 cm floor -> now supports -18 cm to +12 cm!)
         curr_cm = st.slider(
-            "當前水位（相對土面 cm｜土面 0 cm = 水位尺 10 cm）",
+            "當前水位（相對土面 cm｜土面 0 cm = 水位尺 10 cm，感測器實體埋深 -10 cm）",
             min_value=-18.0,
             max_value=12.0,
             value=float(st.session_state.curr_cm),
             step=0.5,
-            help="支援模擬至 -18 cm（完整涵蓋 Safe AWD -15 cm 紅線）",
+            help="實體水位計僅埋入土下 10 cm（盲區自 -5 至 -8 cm 開始）；滑桿支援模擬至 -18 cm 涵蓋 Safe AWD -15 cm 紅線",
         )
         st.session_state.curr_cm = curr_cm
 
@@ -686,16 +697,46 @@ with tab1:
         )
         st.session_state.soil_ph = soil_ph
 
-        # Slurry presets (2 full-width cols + checkbox below so labels never clip)
-        sp1, sp2 = st.columns(2)
-        if sp1.button("台宇實測低濃 (TN 113)", use_container_width=True):
-            st.session_state.slurry_tn = 113.0
-            st.session_state.slurry_k = 127.0
-            st.rerun()
-        if sp2.button("典型高濃沼液 (TN 600)", use_container_width=True):
-            st.session_state.slurry_tn = 600.0
-            st.session_state.slurry_k = 450.0
-            st.rerun()
+        # Slurry presets & Real-Time Ammonia-N (NH3-N) -> Total Nitrogen (TN) Estimation Mode
+        use_nh3_mode = st.checkbox(
+            "🔬 啟用「氨氮 (NH₃-N) 即時感測器 ➔ 推估總氮 (TN)」模式（顧問公司即時監測需求）",
+            value=False,
+            help="法定總氮化驗通常每 5 年一次；勾選後可即時以線上氨氮感測值推估總氮區間並套用保守上限進入線性規劃。",
+        )
+        if use_nh3_mode:
+            nh3_c1, nh3_c2 = st.columns([1.3, 1.0])
+            nh3_mode_key = nh3_c1.selectbox(
+                "沼液曝氣處理型態（決定 NH₃-N / TN 佔比）",
+                list(NH3_TO_TN_MODES.keys()),
+                format_func=lambda k: NH3_TO_TN_MODES[k]["label"],
+            )
+            nh3_measured = nh3_c2.number_input(
+                "感測器實測氨氮 NH₃-N (ppm)",
+                min_value=1.0,
+                max_value=800.0,
+                value=45.0,
+                step=1.0,
+                help="10/11 案場實測入田氨氮調整至約 45 ppm（1:1 混配），依好氧曝氣 40%–60% 推估總氮為 75–113 ppm",
+            )
+            nh3_est = estimate_tn_from_ammonia(nh3_measured, mode=nh3_mode_key)
+            st.info(
+                f"🧪 **即時氨氮推估總氮結果**：實測 `NH₃-N = {nh3_est['nh3_measured_ppm']:.1f} ppm`（換算倍數 `{nh3_est['multiplier_range']}`）\n\n"
+                f"- 推估總氮區間：**{nh3_est['tn_low_ppm']:.1f} ～ {nh3_est['tn_high_ppm']:.1f} ppm**（中位數 {nh3_est['tn_mid_ppm']:.1f} ppm）\n"
+                f"- 防超氮安全套用值：**{nh3_est['tn_recommended_ppm']:.1f} ppm**（已自動代入下方線性規劃；{nh3_est['description']}）"
+            )
+            slurry_tn_default = float(nh3_est["tn_recommended_ppm"])
+            st.session_state.slurry_tn = slurry_tn_default
+        else:
+            sp1, sp2 = st.columns(2)
+            if sp1.button("台宇實測基準 (TN 113)", use_container_width=True, help="2026/10/01 台宇檢驗基準（舊報告 188 ppm 為 3–5 年前舊值）"):
+                st.session_state.slurry_tn = 113.0
+                st.session_state.slurry_k = 127.0
+                st.rerun()
+            if sp2.button("典型高濃沼液 (TN 600)", use_container_width=True):
+                st.session_state.slurry_tn = 600.0
+                st.session_state.slurry_k = 450.0
+                st.rerun()
+
         force_pure_slurry = st.checkbox(
             "啟用純沼液施灌模式（僅限無鎖閥時全量施灌低濃發酵原液）",
             value=False,
@@ -703,29 +744,43 @@ with tab1:
         )
 
         c_sn1, c_sn2, c_sn3 = st.columns(3)
-        slurry_tn = c_sn1.number_input("沼液 TN (ppm)", 10.0, 2000.0, float(st.session_state.slurry_tn), step=5.0)
+        slurry_tn = c_sn1.number_input("沼液 TN (ppm)", 10.0, 2000.0, float(st.session_state.slurry_tn), step=5.0, disabled=use_nh3_mode)
         slurry_k = c_sn2.number_input("沼液 K (ppm)", 10.0, 2000.0, float(st.session_state.slurry_k), step=5.0)
         slurry_ec = c_sn3.number_input("沼液 EC (mS/cm)", 0.3, 8.0, float(DEFAULT_SLURRY_LAB["ec_ms_cm"]), step=0.05)
         st.session_state.slurry_tn = slurry_tn
         st.session_state.slurry_k = slurry_k
 
-        with st.expander("🔧 抽水馬達出水量與乾裂狀態參數（換算開泵分鐘數）", expanded=False):
+        with st.expander("🔧 馬達流量、法規最小入滲時間 (≥ 1 hr) 與乾裂參數", expanded=False):
             pm1, pm2 = st.columns(2)
             pump_water_m3_hr = pm1.number_input("清水抽水機流量 (m³/hr)", 2.0, 120.0, 18.0, step=1.0)
             pump_slurry_m3_hr = pm2.number_input("沼液計量泵流量 (m³/hr)", 1.0, 60.0, 12.0, step=1.0)
+            reg1, reg2 = st.columns([1.2, 1.0])
+            enforce_min_infil_hr = reg1.checkbox(
+                "⚖️ 啟用法規最小入滲／施灌時間約束",
+                value=True,
+                help="顧問公司需求：確保沼液施灌／入滲歷時不低於法定門檻（預設 ≥ 1.0 hr）以防地表逕流；待取得確切法規條文後可直接調整門檻。",
+            )
+            min_infil_hr = reg2.number_input(
+                "法定最小入滲時間 (小時)",
+                min_value=0.5,
+                max_value=6.0,
+                value=1.0,
+                step=0.5,
+                disabled=not enforce_min_infil_hr,
+            )
             is_post_crack_global = st.checkbox("曬田後表土乾裂加速模式（優勢流滲漏修正）", value=(dat >= 45))
 
     # Compute MLR forecast & effective depth first so alerts + volume use blind-zone virtual depth accurately!
-    ec_base_field = 0.155 if is_fd1082 else 0.200
-    ec_excess_now = max(-0.05, soil_ec - ec_base_field)
+    ec_base_field = 0.155 if is_fd1082 else 0.180
+    ec_excess_now = max(0.0, soil_ec - ec_base_field)
     now_dt = datetime.now().replace(second=0, microsecond=0)
     soil_cfg_eff = {**soil_cfg, "specific_yield": porosity, "plowpan_yield": plowpan_porosity}
     forecast_tab1 = predict_two_stage_irrigation_timing(
         now_time=now_dt,
         curr_rel_cm=curr_cm,
         trigger_cm=stage_cfg["trigger_cm"],
-        mlr_coefs=mlr_core["coefs"],
-        mlr_rmse=mlr_core["rmse"],
+        mlr_coefs=mlr_pred["coefs"],
+        mlr_rmse=mlr_pred["rmse"],
         ec_excess=ec_excess_now,
         is_fd1082=is_fd1082,
         is_post_crack=1.0 if is_post_crack_global else 0.0,
@@ -764,6 +819,8 @@ with tab1:
         force_pure_slurry=force_pure_slurry,
         pump_water_m3_hr=pump_water_m3_hr,
         pump_slurry_m3_hr=pump_slurry_m3_hr,
+        enforce_min_infil_hr=enforce_min_infil_hr,
+        min_infil_hr=min_infil_hr,
     )
 
     with right_col:
@@ -798,11 +855,16 @@ with tab1:
         )
         kr2_c2.metric(
             "預估開泵作業時間",
-            f"清 {mix_res['water_pump_min']:.0f} 分 / 沼 {mix_res['slurry_pump_min']:.0f} 分",
+            f"清 {mix_res['water_pump_min']:.0f} 分 / 沼 {mix_res['effective_slurry_pump_min']:.0f} 分",
             f"混灌後預估 EC {mix_res['mix_ec']:.2f} mS/cm",
         )
 
         st.caption(f"🔧 求解狀態：`{mix_res['solver_status']}` ｜ 生效約束：**{mix_res['binding_constraint']}**")
+        if enforce_min_infil_hr and mix_res["slurry_m3"] > 0:
+            if mix_res["infil_compliant"]:
+                st.success(f"⚖️ **法規入滲檢核**：{mix_res['infil_note']}")
+            else:
+                st.warning(f"⚖️ **法規入滲節流指令**：{mix_res['infil_note']}")
 
     st.divider()
 
@@ -944,9 +1006,9 @@ with tab0:
     s_r1[1].markdown(
         f"""
         <div class="ov-card">
-            <h4>📈 分頁 2：MLR 補水與盲區引擎</h4>
-            <p><b>精度：</b>滑動 R²={mlr_core['r2']:.3f}／獨立驗證 R²={mlr_indep['r2']:.3f}（Max VIF={mlr_core['max_vif']:.2f}）<br/>
-            <b>回測：</b>補水時間 MAE 由 {bt_summary['gas_mae_days']:.2f} 天降至 <b>{bt_summary['mlr_mae_days']:.2f} 天 (-{bt_summary['error_reduction_pct']:.1f}%)</b></p>
+            <h4>📈 分頁 2：全季 MLR 與滾動排程</h4>
+            <p><b>精度：</b>全季 R²={mlr_core['r2']:.3f}／獨立驗證 R²={mlr_indep['r2']:.3f}（Max VIF={mlr_core['max_vif']:.2f}）<br/>
+            <b>回測：</b>{bt_summary['cycles_count']} 循環 MAE 由 {bt_summary['gas_mae_days']:.2f} 天降至 <b>{bt_summary['mlr_mae_days']:.2f} 天 (-{bt_summary['error_reduction_pct']:.1f}%)</b></p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -956,7 +1018,7 @@ with tab0:
         <div class="ov-card">
             <h4>🌱 分頁 3：多田區土質差異模型</h4>
             <p><b>選定土質：</b>表土 Sy={porosity:.2f}／犁底層 Sy={plowpan_porosity:.2f}<br/>
-            <b>實測：</b>FD-1082 滲漏比 FD-1081 快 1.6–1.7 倍，已載入 <b>{len(sensor_df):,}</b> 筆逐時紀錄</p>
+            <b>實測：</b>已載入全季 9/24–12/21 共 <b>{len(sensor_df):,}</b> 筆（已剔除 {mole_excluded_hrs}h 鼴鼠異常）</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -968,7 +1030,7 @@ with tab0:
         <div class="ov-card">
             <h4>📉 分頁 4：感測器冗餘與降本</h4>
             <p><b>結論：</b>保留「打孔管水位計＋表土 EC＋太陽能主機」即可維持精準度<br/>
-            <b>證據：</b>土壤濕度 CV 僅 1.0–1.3% 完全鈍化；連網 pH 改手持快篩可大降維運費</p>
+            <b>證據：</b>全季土壤濕度 CV 僅 1.9% 鈍化；顧問確認連網 pH 易漂移宜改手持快篩</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -1018,33 +1080,35 @@ with tab2:
     c_eq = mlr_core["coefs"]
     st.latex(
         rf"\hat{{r}}\;(\text{{cm/日}}) = {c_eq[0]:+.4f} {c_eq[1]:+.4f}\,H_0 {c_eq[2]:+.4f}\,\text{{EC}}_{{\text{{excess}}}} "
-        rf"{c_eq[3]:+.4f}\,D_{{\text{{FD1082}}}} {c_eq[4]:+.4f}\,D_{{\text{{PostCrack}}}}"
+        rf"{c_eq[3]:+.4f}\,\Delta\text{{EC}} {c_eq[4]:+.4f}\,D_{{\text{{FD1082}}}} "
+        rf"{c_eq[5]:+.4f}\,F_{{\text{{sub120}}}} {c_eq[6]:+.4f}\,(\text{{Crack}}\times F_{{\text{{sub120}}}})"
     )
     st.caption(
-        "註：將原始 EC 轉換為相對於各田區灌水基線的濃縮增量 EC_excess（FD-1081 基線 0.200、FD-1082 基線 0.155 mS/cm），"
-        "成功將多重共線性 Max VIF 從 50.08 降至 2.15；另若納入插秧日齡 DAT，其係數為 "
-        f"`{mlr_with_dat['coefs'][3]:.4f}`（p={mlr_with_dat['coef_table'].loc[3, 'p 值']:.4f}），實證印證農試所 113 年報「二期作需水隨生育期往秋冬遞減」。"
+        f"註：全季 9/24–12/21（已自動剔除 {mole_excluded_hrs} 小時鼴鼠挖洞異常、颱風與動態低位盲區）導入「滾動 10 日 EC 基準」自癒 11/23 補土偏移，"
+        "並捕捉「水位進入土下孔隙（≤12 cm）× 乾裂交互項（Crack×Sub120）」之 1/Sy 躍升物理規律；"
+        f"全季嚴格獨立 24h 驗證 R² 達 {mlr_indep['r2']:.4f}（Max VIF={mlr_core['max_vif']:.2f} < 5）。"
+        f"線上前瞻推演則採用零洩漏 5 變數預測模型（不含未來 ΔEC，R²={mlr_pred['r2']:.4f}，15 循環回測誤差降幅 -{bt_summary['error_reduction_pct']:.1f}%）。"
     )
 
     st.markdown("### 📊 多元線性回歸（MLR）視覺化圖表（擬合散佈、殘差診斷與因子權重）")
     mlr_view_mode = st.radio(
         "選擇欲檢視之回歸模型與樣本集",
         [
-            f"核心 MLR（滑動 24h 全樣本，N={mlr_core['n']}，R²={mlr_core['r2']:.3f}）",
-            f"嚴格獨立 24h 驗證樣本（N={mlr_indep['n']}，R²={mlr_indep['r2']:.3f}）",
-            f"含插秧日齡 DAT 模型（N={mlr_with_dat['n']}，R²={mlr_with_dat['r2']:.3f}）",
+            f"全季兩階段診斷 MLR（滑動 24h，N={mlr_core['n']}，R²={mlr_core['r2']:.3f}）",
+            f"全季嚴格獨立 24h 驗證（N={mlr_indep['n']}，R²={mlr_indep['r2']:.3f}）",
+            f"零洩漏前瞻預測 MLR（不含 ΔEC，N={mlr_pred['n']}，R²={mlr_pred['r2']:.3f}）",
         ],
         horizontal=True,
     )
     if "嚴格獨立" in mlr_view_mode:
         active_mlr_plot = mlr_indep
-        active_mlr_sub = "嚴格獨立 24h 非重疊樣本"
-    elif "DAT" in mlr_view_mode:
-        active_mlr_plot = mlr_with_dat
-        active_mlr_sub = "納入插秧日齡 DAT"
+        active_mlr_sub = "全季嚴格獨立 24h 非重疊樣本"
+    elif "零洩漏" in mlr_view_mode:
+        active_mlr_plot = mlr_pred
+        active_mlr_sub = "零洩漏 5 變數前瞻預測模型"
     else:
         active_mlr_plot = mlr_core
-        active_mlr_sub = "24h AWD 全樣本"
+        active_mlr_sub = "全季 10–12 月兩階段 AWD 樣本"
 
     st.plotly_chart(plot_mlr_diagnostics(active_mlr_plot, active_mlr_sub), use_container_width=True)
     st.plotly_chart(plot_mlr_feature_importance(active_mlr_plot), use_container_width=True)
@@ -1056,7 +1120,7 @@ with tab2:
     st.markdown("### 🕒 互動式兩階段補水時機預測（表水 MLR ➔ 土下孔隙／盲區接手）")
     fc_left, fc_right = st.columns([1.0, 1.5], gap="large")
     with fc_left:
-        start_time_str = st.text_input("基準起算時間 (YYYY-MM-DD HH:MM)", value="2026-11-20 13:30")
+        start_time_str = st.text_input("基準起算時間 (YYYY-MM-DD HH:MM)", value="2026-12-21 23:00")
         try:
             ref_time = datetime.strptime(start_time_str.strip(), "%Y-%m-%d %H:%M")
         except ValueError:
@@ -1065,38 +1129,39 @@ with tab2:
 
         sim_start_cm = st.number_input("起算時相對土面水位 (cm)", -15.0, 15.0, 8.0, step=0.5)
         sim_trigger_cm = st.number_input("本期目標觸發補水線 (cm)", -14.0, 5.0, float(stage_cfg["trigger_cm"]), step=0.5)
-        sim_ec_ex = st.slider("田間 EC 濃縮增量 EC_excess (mS/cm)", -0.02, 0.12, 0.02, step=0.005, format="%.3f")
-        sim_crack = st.checkbox("套用曬田後乾裂優勢流狀態 (IsPostCrack = 1)", value=False)
+        sim_ec_ex = st.slider("田間 EC 濃縮增量 EC_excess (mS/cm)", 0.0, 0.12, 0.02, step=0.005, format="%.3f")
+        sim_crack = st.checkbox("套用曬田後乾裂優勢流狀態 (Crack×Sub120 啟動)", value=True)
         sim_bias = st.slider("近期 24–48h 滾動殘差校正 (cm/日)", -2.0, 3.0, 0.0, step=0.1)
 
         fc_sim = predict_two_stage_irrigation_timing(
             now_time=ref_time,
             curr_rel_cm=sim_start_cm,
             trigger_cm=sim_trigger_cm,
-            mlr_coefs=mlr_core["coefs"],
-            mlr_rmse=mlr_core["rmse"],
+            mlr_coefs=mlr_pred["coefs"],
+            mlr_rmse=mlr_pred["rmse"],
             ec_excess=sim_ec_ex,
             is_fd1082=is_fd1082,
             is_post_crack=1.0 if sim_crack else 0.0,
-            soil_cfg=soil_cfg,
+            soil_cfg=soil_cfg_eff,
             etc_mm_day=stage_cfg["etc_mm_day"],
             rolling_bias_cm_day=sim_bias,
         )
 
-        # Next refill dynamic volume & medium (Fixes GAS Quirk #1!)
-        next_vol = calculate_water_volume(area_m2, sim_trigger_cm, stage_cfg["target_cm"], topo_factor, porosity)
+        # Next refill dynamic volume & medium
+        next_vol = calculate_water_volume(area_m2, sim_trigger_cm, stage_cfg["target_cm"], topo_factor, porosity, plowpan_porosity)
         next_mix = solve_irrigation_mix(
             next_vol["calibrated_vol_m3"], area_m2, stage_cfg, slurry_locked,
             slurry_tn_ppm=slurry_tn, slurry_k_ppm=slurry_k, slurry_ec=slurry_ec,
             force_pure_slurry=force_pure_slurry,
             pump_water_m3_hr=pump_water_m3_hr, pump_slurry_m3_hr=pump_slurry_m3_hr,
+            enforce_min_infil_hr=enforce_min_infil_hr, min_infil_hr=min_infil_hr,
         )
 
         st.success(
             f"**建議進場補水時間**：`{fc_sim['time_to_trigger'].strftime('%Y/%m/%d %H:%M')}`\n\n"
             f"- 倒數約 **{fc_sim['days_to_trigger']:.2f} 天**（信賴區間 `{fc_sim['days_to_trigger_early']:.1f}–{fc_sim['days_to_trigger_late']:.1f}` 天）\n"
             f"- 建議介質：**{next_mix['medium_short']}**（隨生育期與安全防護罩動態連動！）\n"
-            f"- 預估補水量：**{next_mix['total_m3']:.2f} m³**（清泵 {next_mix['water_pump_min']:.0f} 分 / 沼液泵 {next_mix['slurry_pump_min']:.0f} 分）"
+            f"- 預估補水量：**{next_mix['total_m3']:.2f} m³**（清泵 {next_mix['water_pump_min']:.0f} 分 / 沼液泵 {next_mix['effective_slurry_pump_min']:.0f} 分）"
         )
 
     with fc_right:
@@ -1108,20 +1173,74 @@ with tab2:
 
     st.divider()
 
-    # Backtest chart full-width, then Coefficient table cleanly below (prevents narrow-column clipping)
+    # Consultant Request #8: Rolling Multi-Cycle Irrigation & Slurry Schedule Generator
+    st.markdown("### 📅 滾動式未來 14–30 天灌溉與沼液排程建議表（動態調度參考）")
+    st.warning(
+        "**科學與實務聲明（回應顧問公司排程詢問）**：稻田水位受田間微氣候、降雨與偶發滲漏（如鼴鼠挖洞）影響，"
+        "長期排程**不可作為一成不變的死板課表**。本模組以當前實測狀態為起點，串聯「兩階段 MLR 水文消退 ＋ 台南 11 號生育期自動切換 ＋ HiGHS 線性規劃」，"
+        "產出未來 14–30 天**滾動式基準排程（Rolling Baseline）**供預排農工與沼液槽車，實務上仍須於每次進場前依即時感測讀值自動重算校正。"
+    )
+    sch_c1, sch_c2 = st.columns([1.2, 2.0])
+    horizon_days = sch_c1.select_slider("排程推演視窗（天）", options=[14, 21, 30], value=21)
+    sched_df, sched_md = generate_rolling_schedule(
+        now_time=ref_time,
+        start_dat=dat,
+        curr_rel_cm=sim_start_cm,
+        soil_ec=soil_ec,
+        soil_ph=soil_ph,
+        area_m2=area_m2,
+        topo_factor=topo_factor,
+        soil_cfg=soil_cfg_eff,
+        mlr_pred_coefs=mlr_pred["coefs"],
+        mlr_rmse=mlr_pred["rmse"],
+        ec_excess=sim_ec_ex,
+        is_fd1082=is_fd1082,
+        is_post_crack=1.0 if sim_crack else 0.0,
+        slurry_tn_ppm=slurry_tn,
+        slurry_k_ppm=slurry_k,
+        slurry_ec=slurry_ec,
+        pump_water_m3_hr=pump_water_m3_hr,
+        pump_slurry_m3_hr=pump_slurry_m3_hr,
+        enforce_min_infil_hr=enforce_min_infil_hr,
+        min_infil_hr=min_infil_hr,
+        horizon_days=horizon_days,
+    )
+    if len(sched_df):
+        st.dataframe(sched_df, use_container_width=True, hide_index=True)
+        dl1, dl2 = st.columns(2)
+        dl1.download_button(
+            "📥 下載滾動排程表 (.csv)",
+            data=sched_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name=f"AWD_RollingSchedule_{field_short}_{horizon_days}d.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+        dl2.download_button(
+            "📥 下載滾動排程報告 (.md)",
+            data=sched_md.encode("utf-8"),
+            file_name=f"AWD_RollingSchedule_{field_short}_{horizon_days}d.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+    else:
+        st.info("推演視窗內尚未到達下次觸發水位，或已進入收穫前斷水期。")
+
+    st.divider()
+
+    # Backtest chart full-width, then Coefficient table cleanly below
     st.plotly_chart(plot_episode_backtest(bt_df), use_container_width=True)
 
     st.markdown("#### 📋 即時 OLS 迴歸係數與共線性檢定表")
-    show_dat_opt = st.checkbox("於檢定表中納入 DAT（驗證農試所二期作遞減趨勢）", value=False)
-    tbl_show = mlr_with_dat["coef_table"].copy() if show_dat_opt else mlr_core["coef_table"].copy()
+    show_pred_opt = st.checkbox("切換檢視「零洩漏 5 變數前瞻預測模型」（不含 ΔEC）", value=False)
+    tbl_show = mlr_pred["coef_table"].copy() if show_pred_opt else mlr_core["coef_table"].copy()
     tbl_show["p 值"] = tbl_show["p 值"].apply(lambda x: f"{x:.2e}")
     st.dataframe(tbl_show, use_container_width=True, hide_index=True)
 
-    with st.expander("🔍 查看 7 次真實 AWD 循環回測明細與 4 次觸底盲區虛擬水位重建", expanded=True):
-        st.markdown("##### 1. 7 次實測循環回測（原 GAS 定速 vs. 新 MLR）")
+    with st.expander(f"🔍 查看 {bt_summary['cycles_count']} 次全季真實 AWD 循環回測明細（10–12 月，剔除鼴鼠異常）與觸底盲區重建", expanded=True):
+        st.markdown(f"##### 1. {bt_summary['cycles_count']} 次全季實測循環回測（原 GAS 定速 3.0 vs. 兩階段 MLR）")
         st.dataframe(bt_df, use_container_width=True, hide_index=True)
 
-        st.markdown("##### 2. 感測器觸底盲區事件自動偵測與分層孔隙虛擬水位推估（表土 0~-15 cm ＋ 深層犁底層 < -15 cm）")
+        st.markdown("##### 2. 感測器觸底盲區事件自動偵測與分層孔隙虛擬水位推估（實體僅埋深 -10 cm；表土 0~-15 cm ＋ 犁底層 < -15 cm）")
         blind_df = detect_blind_zone_events(
             sensor_df,
             sy_top=porosity,
@@ -1130,8 +1249,8 @@ with tab2:
         )
         st.dataframe(blind_df, use_container_width=True, hide_index=True)
         st.caption(
-            "說明：此為感測器卡死後的「分層水平衡模型推估區間（非實體感測直接讀值）」；"
-            "結合表土 EC 持續上升證據、農試所二期作 ETc 與表土／犁底層不同孔隙率，推算潛在乾旱深度區間以提前預警。"
+            "說明：顧問公司確認兩片田水位計皆以 10 cm 為土面零點且實體僅插至土下 10 cm；"
+            "11/23 補土填洞後底限由 50/20 mm 微調至 70/30 mm，系統以動態平線偵測自動辨識盲區並估算土下深度區間。"
         )
 
 
@@ -1168,20 +1287,20 @@ with tab3:
 
     st.divider()
 
-    # Real field comparison: FD-1081 vs FD-1082 & Sep Flooded vs Oct AWD
-    st.markdown("### 🛰️ 元長雙試驗田實測對比：`FD-1081` vs. `FD-1082`（9 月慣行淹水 ➔ 10 月 AWD）")
+    # Real field comparison: FD-1081 vs FD-1082 across Full Season (Sep Flooded -> Oct-Dec AWD)
+    st.markdown("### 🛰️ 元長雙試驗田全季實測對比：`FD-1081` vs. `FD-1082`（9 月慣行淹水 ➔ 10–12 月 AWD）")
     regime_rows = []
     for fname in ["FD-1081", "FD-1082"]:
         sep_w = all_win24[(all_win24["Field"] == fname) & (all_win24["StartTime"] < pd.Timestamp("2026-10-02"))]
-        mid_w = awd_win24[(awd_win24["Field"] == fname) & (awd_win24["IsPostCrack"] == 0.0)]
-        late_w = awd_win24[(awd_win24["Field"] == fname) & (awd_win24["IsPostCrack"] == 1.0)]
+        ponded_w = awd_win24[(awd_win24["Field"] == fname) & (awd_win24["FracSub120"] < 0.2)]
+        sub_w = awd_win24[(awd_win24["Field"] == fname) & (awd_win24["FracSub120"] >= 0.5)]
         regime_rows.append({
             "試驗田區": fname,
             "9 月傳統淹水均速 (cm/日)": f"{sep_w['Rate_cmDay'].mean():.2f} (n={len(sep_w)})" if len(sep_w) else "—",
-            "10 月上中旬 AWD 初期 (cm/日)": f"{mid_w['Rate_cmDay'].mean():.2f} (n={len(mid_w)})" if len(mid_w) else "—",
-            "10 月下旬乾裂後期 (cm/日)": f"{late_w['Rate_cmDay'].mean():.2f} (n={len(late_w)})" if len(late_w) else "—",
+            "10–12 月表水湛水段 (>12cm)": f"{ponded_w['Rate_cmDay'].mean():.2f} cm/日 (n={len(ponded_w)})" if len(ponded_w) else "—",
+            "10–12 月土下孔隙段 (≤12cm)": f"{sub_w['Rate_cmDay'].mean():.2f} cm/日 (n={len(sub_w)})" if len(sub_w) else "—",
             "農試所 113 年報標準水田對照": "1.20–1.50 cm/日 (3成 ET + 7成滲漏)",
-            "現地土質水力判讀": "偏壤土／保水較佳（觸底門檻 50 mm）" if fname == "FD-1081" else "偏砂質壤土／滲漏快 1.6–1.7 倍（觸底 20 mm）",
+            "現地土質與感測特性": "偏壤土／保水較佳（埋深 -10 cm；11/23 補土後底限 50→70 mm）" if fname == "FD-1081" else "偏砂質壤土／滲漏較快（埋深 -10 cm；11/23 補土後底限 20→30 mm）",
         })
     st.dataframe(pd.DataFrame(regime_rows), use_container_width=True, hide_index=True)
 
@@ -1200,19 +1319,19 @@ with tab4:
     # Full-width ablation chart + full-width CV audit table so neither chart labels nor table columns clip!
     st.plotly_chart(plot_ablation_bar(ablation_df), use_container_width=True)
 
-    st.markdown("#### 🔬 10 月 AWD 各感測欄位變異係數 (CV%) 與水位相關性實測稽核")
+    st.markdown("#### 🔬 全季 10–12 月 AWD 各感測欄位變異係數 (CV%) 與水位相關性實測稽核（已剔除鼴鼠與颱風異常）")
     st.dataframe(cv_df, use_container_width=True, hide_index=True)
     st.warning(
-        "**關鍵證據**：`土壤濕度 (SoilMoist)` 在整個 10 月 AWD 劇烈落乾期間變異係數僅 **1.0–1.3%**（鎖死於 36–38%），"
-        "與水位幾乎零相關；而 `埋設式 pH` 與衰退速率無關（$p=0.845$）。反觀移除 `EC` 後模型 $\\text{Adj }R^2$ 立即崩跌 **-0.094**。"
+        "**全季三個月關鍵證據（2,450 筆潔淨 AWD 小時）**：`土壤濕度 (SoilMoist)` 在整個 10–12 月劇烈乾濕循環期間變異係數僅 **1.9%**（鎖死於 34–38%），"
+        "移除後模型 $\\text{Adj }R^2$ 反而微升；`埋設式 pH` 則獲顧問公司實務確認易漂移失真（8.1–9.4 未影響稻作）。反觀移除 `EC` 後全季 $\\text{Adj }R^2$ 立即崩跌 **-0.079**！"
     )
     with st.expander("📖 白話指標判讀指南：這些統計數字代表什麼？為什麼這樣決定留刪？", expanded=False):
         st.markdown(
             """
-            - **變異係數 CV (%)**：衡量感測器數值「有沒有在動」。數值越接近 0%，代表這顆感測器在水田裡幾乎像卡死一樣不會變化（例如土壤濕度 CV 僅 1.0–1.3%，水位掉了 15 公分它卻只停在 36–37%，買了也測不出落乾進度）。
-            - **相關係數 r（範圍 -1 到 +1）**：看這顆感測器跟「田間水位變化」有沒有連動。越接近 0 代表毫無關係（例如土壤濕度僅 -0.13~+0.11、pH 僅 -0.023）；而 **EC 與水位呈明顯負相關（-0.46）**，水位越乾、EC 越濃縮上升，甚至水位計觸底卡死時 EC 還在幫我們監控！
-            - **調整後決定係數 Adj R²（0 到 1，越高越準）**：代表「只用留下的感測器，能準確預測多少比例的水位流失變化」。刪掉濕度、pH、土溫後 Adj R² 幾乎不掉（0.75 → 0.73）；但一旦把 **EC** 也刪掉，Adj R² 立刻暴跌到 0.62，證明 **EC 絕對不能刪**。
-            - **最大共線性 Max VIF（越低越好，建議 < 5）**：衡量感測器之間是不是「互相重複量同一件事」。全裝時 Max VIF 高達 50（嚴重重複花冤枉錢），精簡成「水位計 + EC」後降到 **2.15**，又省錢又穩健！
+            - **變異係數 CV (%)**：衡量感測器數值「有沒有在動」。數值越接近 0%，代表這顆感測器在水田裡幾乎像卡死一樣不會變化（全季三個月下來土壤濕度 CV 僅 1.9%，水位反覆掉 15 公分它卻只停在 34–38%，買了也測不出落乾進度）。
+            - **相關係數 r（範圍 -1 到 +1）**：看這顆感測器跟「田間水位變化」有沒有連動。**EC 與水位呈顯著負相關**，水位越乾、EC 越濃縮上升，甚至水位計卡死在 -10 cm 埋深盲區時 EC 還在幫我們監控！
+            - **調整後決定係數 Adj R²（0 到 1，越高越準）**：代表「只用留下的感測器，能準確預測多少比例的水位流失變化」。刪掉濕度、pH、土溫後 Adj R² 幾乎不掉（0.644 → 0.635，保留 98.6% 精度）；但一旦把 **EC** 也刪掉，Adj R² 立刻暴跌到 0.556，證明 **EC 絕對不能刪**。
+            - **最大共線性 Max VIF（越低越好，建議 < 5）**：衡量感測器之間是不是「互相重複量同一件事」。全裝時 Max VIF 高達 19.6（嚴重重複花冤枉錢），精簡成「水位計 + EC」後降到 **2.97**，又省錢又穩健！
             """
         )
 
@@ -1286,7 +1405,7 @@ with tab5:
     wk1.metric(
         "原生潔淨水累積節水量",
         f"{bk['clean_water_saved_m3'] * scale_factor:,.2f} m³",
-        f"潔淨水節水率 {bk['clean_water_saving_pct']:.1f}%（截至 11/20）",
+        f"較 9 月傳統淹水對照節水 {bk['clean_water_saving_pct']:.1f}%",
     )
     wk2.metric(
         "全期沼液資源化去化量",
@@ -1425,7 +1544,7 @@ with tab5:
             use_container_width=True,
         )
 
-        with st.expander("🚨 異常情境緊急處置速查卡（E1–E5）", expanded=False):
+        with st.expander("🚨 異常情境緊急處置速查卡（E1–E6，含鼴鼠急漏異常）", expanded=False):
             for ep in EMERGENCY_PROTOCOLS:
                 st.markdown(
                     f"""

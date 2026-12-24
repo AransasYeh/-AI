@@ -171,9 +171,9 @@ def plot_mlr_forecast_curve(
 
 
 def plot_episode_backtest(bt_df: pd.DataFrame) -> go.Figure:
-    """Grouped bar chart comparing Actual vs Old GAS (3.0 cm/d) vs New MLR across Oct AWD cycles."""
+    """Grouped bar chart comparing Actual vs Old GAS (3.0 cm/d) vs Upgraded 2-Regime MLR across Oct-Dec AWD cycles."""
     short_x = [
-        lbl.replace("FD-", "").replace(" Cycle ", " C").replace(" (", "<br>(")
+        lbl.replace("FD-", "").replace(" (", "<br>(")
         for lbl in bt_df["循環事件"]
     ]
     fig = go.Figure()
@@ -190,18 +190,18 @@ def plot_episode_backtest(bt_df: pd.DataFrame) -> go.Figure:
         marker_color="#94A3B8",
     ))
     fig.add_trace(go.Bar(
-        name="新 MLR 動態模型預測 (天)",
+        name="兩階段 MLR 動態模型預測 (天)",
         x=short_x,
         y=bt_df["MLR 預測 (天)"],
         marker_color="#16A34A",
     ))
     fig.update_layout(
-        title=dict(text="10 月實測 AWD 循環回測：新 MLR 動態模型 vs. 原 GAS 固定速率", x=0.0, y=0.97, font=dict(size=14)),
+        title=dict(text="全季 10–12 月實測 AWD 循環回測（剔除 11/17–23 鼴鼠異常）：MLR 動態模型 vs. 原 GAS 定速", x=0.0, y=0.97, font=dict(size=14)),
         barmode="group",
         yaxis_title="達到補水／觸底耗時 (天)",
-        xaxis=dict(tickangle=0, tickfont=dict(size=11)),
-        height=410,
-        margin=dict(l=50, r=20, t=85, b=65),
+        xaxis=dict(tickangle=-25 if len(bt_df) > 8 else 0, tickfont=dict(size=10)),
+        height=440,
+        margin=dict(l=50, r=20, t=85, b=85),
         legend=dict(orientation="h", yanchor="bottom", y=1.01, xanchor="left", x=0.0),
         plot_bgcolor="white",
     )
@@ -209,40 +209,43 @@ def plot_episode_backtest(bt_df: pd.DataFrame) -> go.Figure:
 
 
 def plot_field_comparison_timeseries(df: pd.DataFrame) -> go.Figure:
-    """Two-panel hourly telemetry comparing FD-1081 vs FD-1082 water depth and EC (Sep flooded vs Oct AWD)."""
+    """Two-panel hourly telemetry comparing FD-1081 vs FD-1082 across full 9/24-12/21 season including mole exclusion."""
     fig = make_subplots(
         rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08,
-        subplot_titles=("兩片試驗田逐時水位對比（含 9 月慣行 vs. 10 月 AWD、颱風與觸底盲區）", "表土電導度 EC 演變（水位觸底期間 EC 仍持續上升驗證蒸散濃縮）"),
+        subplot_titles=(
+            "兩片試驗田全季逐時水位對比（9/24–12/21：含 9 月慣行、10–12 月 AWD、颱風與 11/17–23 鼴鼠異常排除）",
+            "表土電導度 EC 演變（滾動 10 日基準自癒 11/23 補土偏移；盲區期間 EC 仍持續上升驗證蒸散濃縮）",
+        ),
     )
     colors = {"FD-1081": "#1D4ED8", "FD-1082": "#059669"}
     for fname, grp in df.groupby("name", sort=True):
         g = grp.sort_values("log_time")
         c = colors.get(fname, "#6D28D9")
-        # Cap typhoon visual spike at 260 mm for readability with hover showing raw value
         wd_rel = (g["water_depth"].clip(upper=260) - 100.0) / 10.0
         fig.add_trace(go.Scatter(
             x=g["log_time"], y=wd_rel, mode="lines", name=f"{fname} 水位 (cm)",
-            line=dict(color=c, width=2),
+            line=dict(color=c, width=1.8),
             customdata=g["water_depth"],
             hovertemplate="%{x|%m/%d %H:%M}<br>相對土面：%{y:.1f} cm (原始 %{customdata:.0f} mm)<extra></extra>",
         ), row=1, col=1)
 
         fig.add_trace(go.Scatter(
             x=g["log_time"], y=g["soil_conductivity"], mode="lines", name=f"{fname} EC (mS/cm)",
-            line=dict(color=c, width=1.8, dash="dot"),
+            line=dict(color=c, width=1.6, dash="dot"),
             hovertemplate="%{x|%m/%d %H:%M}<br>EC：%{y:.3f} mS/cm<extra></extra>",
         ), row=2, col=1)
 
     fig.add_hline(y=0, line_dash="dash", line_color="#78350F", row=1, col=1)
-    fig.add_vrect(x0="2026-09-24", x1="2026-10-01", fillcolor="rgba(59, 130, 246, 0.08)", line_width=0, annotation_text="9 月傳統淹水期", row=1, col=1)
-    fig.add_vrect(x0="2026-10-23 12:00", x1="2026-10-24 23:00", fillcolor="rgba(239, 68, 68, 0.12)", line_width=0, annotation_text="颱風干擾", row=1, col=1)
-    fig.add_vrect(x0="2026-10-25", x1="2026-10-31", fillcolor="rgba(245, 158, 11, 0.10)", line_width=0, annotation_text="乾裂加速＋觸底盲區", row=1, col=1)
+    fig.add_vrect(x0="2026-09-24", x1="2026-10-01", fillcolor="rgba(59, 130, 246, 0.08)", line_width=0, annotation_text="9 月慣行", row=1, col=1)
+    fig.add_vrect(x0="2026-10-23 12:00", x1="2026-10-24 23:00", fillcolor="rgba(239, 68, 68, 0.12)", line_width=0, annotation_text="颱風", row=1, col=1)
+    fig.add_vrect(x0="2026-10-25", x1="2026-10-30", fillcolor="rgba(245, 158, 11, 0.12)", line_width=0, annotation_text="初裂加速", row=1, col=1)
+    fig.add_vrect(x0="2026-11-17 14:00", x1="2026-11-23 17:00", fillcolor="rgba(168, 85, 247, 0.16)", line_width=0, annotation_text="鼴鼠異常(已剔除)", row=1, col=1)
 
     fig.update_yaxes(title_text="相對土面水位 (cm)", row=1, col=1)
     fig.update_yaxes(title_text="EC (mS/cm)", row=2, col=1)
     fig.update_layout(
-        height=560,
-        margin=dict(l=50, r=20, t=80, b=40),
+        height=570,
+        margin=dict(l=50, r=20, t=85, b=40),
         legend=dict(orientation="h", yanchor="bottom", y=1.06, xanchor="left", x=0.0),
         plot_bgcolor="white",
     )
@@ -288,8 +291,11 @@ def plot_ablation_bar(ablation_df: pd.DataFrame) -> go.Figure:
         ),
         secondary_y=True,
     )
-    fig.update_yaxes(title_text="Adj R²（越高越精準）", range=[0.5, 0.85], secondary_y=False)
-    fig.update_yaxes(title_text="Max VIF（< 5 為佳）", range=[0, 56], secondary_y=True)
+    min_r2 = max(0.0, float(ablation_df["Adj R²"].min()) - 0.08)
+    max_r2 = min(1.0, float(ablation_df["Adj R²"].max()) + 0.08)
+    max_vif_val = max(6.0, float(ablation_df["Max VIF"].max()) * 1.15)
+    fig.update_yaxes(title_text="Adj R²（越高越精準）", range=[min_r2, max_r2], secondary_y=False)
+    fig.update_yaxes(title_text="Max VIF（< 5 為佳）", range=[0, max_vif_val], secondary_y=True)
     fig.update_xaxes(tickangle=0, tickfont=dict(size=11))
     fig.update_layout(
         title=dict(text="感測器逐步刪減消融實驗：證實「水位計 + EC」為最佳性價比核心", x=0.0, y=0.97, font=dict(size=14)),
@@ -361,7 +367,12 @@ def plot_mlr_diagnostics(mlr_res: Dict[str, Any], subtitle: str = "") -> go.Figu
     adj_r2 = float(mlr_res["adj_r2"])
     n = int(mlr_res["n"])
 
-    if "Field" in ev.columns and "IsPostCrack" in ev.columns:
+    if "Field" in ev.columns and "Crack_x_Sub120" in ev.columns:
+        ev["群組"] = ev.apply(
+            lambda r: f"{r['Field']}（{'孔隙乾裂加速段' if r['Crack_x_Sub120'] >= 0.25 else '表水湛水段'}）",
+            axis=1,
+        )
+    elif "Field" in ev.columns and "IsPostCrack" in ev.columns:
         ev["群組"] = ev.apply(
             lambda r: f"{r['Field']}（{'乾裂後期' if r['IsPostCrack'] >= 0.5 else 'AWD 初期'}）",
             axis=1,
@@ -417,12 +428,20 @@ def plot_mlr_diagnostics(mlr_res: Dict[str, Any], subtitle: str = "") -> go.Figu
     )
 
     color_map = {
+        "FD-1081（表水湛水段）": "#2563EB",
+        "FD-1082（表水湛水段）": "#059669",
+        "FD-1081（孔隙乾裂加速段）": "#EA580C",
+        "FD-1082（孔隙乾裂加速段）": "#DC2626",
         "FD-1081（AWD 初期）": "#2563EB",
         "FD-1082（AWD 初期）": "#059669",
         "FD-1081（乾裂後期）": "#EA580C",
         "FD-1082（乾裂後期）": "#DC2626",
     }
     symbol_map = {
+        "FD-1081（表水湛水段）": "circle",
+        "FD-1082（表水湛水段）": "diamond",
+        "FD-1081（孔隙乾裂加速段）": "triangle-up",
+        "FD-1082（孔隙乾裂加速段）": "star",
         "FD-1081（AWD 初期）": "circle",
         "FD-1082（AWD 初期）": "diamond",
         "FD-1081（乾裂後期）": "triangle-up",
@@ -502,10 +521,13 @@ def plot_mlr_feature_importance(mlr_res: Dict[str, Any]) -> go.Figure:
     """Horizontal bar chart of standardized regression coefficients (Std Beta*) with p-value significance tags."""
     tbl = mlr_res["coef_table"].iloc[1:].copy()  # exclude intercept
     label_map = {
-        "IsPostCrack": "曬田乾裂優勢流 (IsPostCrack)",
+        "Crack_x_Sub120": "乾裂×土下孔隙躍升 (Crack×Sub120)",
+        "FracSub120": "淺水／孔隙轉折比例 (FracSub120)",
+        "dEC_day": "24h EC 濃縮速率 (dEC_day)",
         "EC_Excess": "表土 EC 濃縮增量 (EC_Excess)",
         "StartH_cm": "起始水頭高度 (StartH_cm)",
         "IsFD1082": "田區土壤滲漏差 (FD-1082)",
+        "IsPostCrack": "曬田乾裂優勢流 (IsPostCrack)",
         "DAT": "插秧日齡 / 季節遞減 (DAT)",
     }
     tbl["中文名稱"] = tbl["變數"].map(lambda k: label_map.get(k, k))

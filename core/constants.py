@@ -7,7 +7,7 @@ FEN_TO_M2 = 969.92
 HA_TO_M2 = 10000.0
 BASELINE_FEN = BASELINE_AREA_M2 / FEN_TO_M2  # ~0.1980
 
-# Eurofins (台宇環境) 2026/10/01 元民畜牧場沼液檢驗基準
+# Eurofins (台宇環境) 2026/10/01 元民畜牧場沼液檢驗基準（顧問公司 2026/12/24 確認全系統統一採 113 ppm；舊報告 188 ppm 為 3–5 年前歷史數據）
 DEFAULT_SLURRY_LAB: Dict[str, Any] = {
     "report_no": "AR-26-X4-011551-01(B)",
     "sample_date": "2026-10-01",
@@ -22,6 +22,31 @@ DEFAULT_SLURRY_LAB: Dict[str, Any] = {
     "ec_ms_cm": 1.35,
     "ph": 6.44,
     "groundwater_ec_ms_cm": 0.15,
+}
+
+# 氨氮 (NH3-N) 即時感測器推估總氮 (TN) 換算模式（依顧問公司提供之好氧曝氣文獻與 10/11 實測驗證）
+NH3_TO_TN_MODES: Dict[str, Dict[str, Any]] = {
+    "aerated_lit": {
+        "label": "好氧曝氣處理沼液（文獻標準：NH₃-N 佔 TN 40%–60%）",
+        "nh3_frac_low": 0.40,   # 保守上限：TN_high = NH3 / 0.40 (×2.50)
+        "nh3_frac_high": 0.60,  # 下限：TN_low = NH3 / 0.60 (×1.67)
+        "nh3_frac_mid": 0.50,
+        "description": "經好氧曝氣處理後，部分氨氮硝化為硝酸鹽氮或揮發，氨氮佔總氮比值約 40%–60%。10/11 實測入田氨氮 45 ppm ➔ 推估 TN 75–113 ppm，與台宇檢驗 113 ppm 吻合。",
+    },
+    "consultant_1_to_3": {
+        "label": "顧問公司保守經驗倍數（1 : 3，即 NH₃-N 佔 TN 約 33.3%）",
+        "nh3_frac_low": 0.30,
+        "nh3_frac_high": 0.40,
+        "nh3_frac_mid": 1.0 / 3.0,
+        "description": "深度曝氣或法規嚴格防超氮情境下採 1:3 經驗換算（TN ≈ 3 × NH₃-N），最能確保總氮不超標。",
+    },
+    "anaerobic_raw": {
+        "label": "厭氧發酵未曝氣原液（NH₃-N 佔 TN 65%–75%）",
+        "nh3_frac_low": 0.65,
+        "nh3_frac_high": 0.75,
+        "nh3_frac_mid": 0.70,
+        "description": "未經好氧曝氣之厭氧消化沼液，有機氮多已礦化為銨態氮，氨氮佔比高（65%–75%）。",
+    },
 }
 
 # Tainan 11 Rice (二期作) Agronomic Phenology Shield + TARI 113 Annual Report ETc (mm/day)
@@ -265,12 +290,12 @@ QIAN_2023_GHG_PARAMS: Dict[str, Any] = {
 DEFAULT_SENSOR_BOM: List[Dict[str, Any]] = [
     {
         "id": "water_level",
-        "name": "打孔 PVC 管水位計（壓力式／超音波）",
+        "name": "打孔 PVC 管水位計（壓力式／超音波，埋深 -10 cm）",
         "category": "核心必留",
         "unit_cost_ntd": 8500,
         "annual_maint_ntd": 1000,
         "keep_recommended": True,
-        "ablation_impact": "核心應變數來源（移除則無法直接監測 AWD 水位）",
+        "ablation_impact": "核心應變數來源（移除則無法直接監測 AWD 水位；實體僅埋深 -10 cm 須搭盲區模型）",
         "replacement": "保留（搭配盲區虛擬水位演算法，免加裝昂貴深層地下水位井）",
     },
     {
@@ -280,8 +305,8 @@ DEFAULT_SENSOR_BOM: List[Dict[str, Any]] = [
         "unit_cost_ntd": 6500,
         "annual_maint_ntd": 1200,
         "keep_recommended": True,
-        "ablation_impact": "移除後 MLR Adj R² 驟降 0.094；盲區期間唯一持續響應指標",
-        "replacement": "保留（同時負責鹽害鎖閥與盲區蒸散濃縮驗證）",
+        "ablation_impact": "全季 9/24–12/21 移除後 MLR Adj R² 驟降 0.079；盲區期間唯一持續響應指標",
+        "replacement": "保留（同時負責鹽害鎖閥、滾動基準自癒與盲區蒸散濃縮驗證）",
     },
     {
         "id": "iot_gateway",
@@ -300,7 +325,7 @@ DEFAULT_SENSOR_BOM: List[Dict[str, Any]] = [
         "unit_cost_ntd": 7500,
         "annual_maint_ntd": 1000,
         "keep_recommended": False,
-        "ablation_impact": "實測 CV 僅 1.0–1.3%（鎖死於 36–37%），移除 ΔAdj R² 僅 -0.010",
+        "ablation_impact": "全季 3 個月實測 CV 僅 1.9%（鎖死於 34–38%），移除後 Adj R² 反升 +0.001",
         "replacement": "由「水位計＋孔隙率 Sy 軟感測模型」完全替代",
     },
     {
@@ -310,7 +335,7 @@ DEFAULT_SENSOR_BOM: List[Dict[str, Any]] = [
         "unit_cost_ntd": 8000,
         "annual_maint_ntd": 3000,
         "keep_recommended": False,
-        "ablation_impact": "與水位衰退無關 (r = -0.023, p = 0.845)，且玻璃電極易漂移需頻繁校正",
+        "ablation_impact": "顧問公司實務確認埋設式 pH 易漂移失真（8.1–9.4 未影響稻作），移除後 Max VIF 由 15.0 降至 5.2",
         "replacement": "改用 1 支平價「手持式 pH 計（NT$1,500）」於施灌沼液前快篩即可",
     },
     {
@@ -375,6 +400,12 @@ EMERGENCY_PROTOCOLS: List[Dict[str, str]] = [
         "trigger": "曬田後期實測衰退速率突增 > 5 cm/日（表土乾裂優勢流）",
         "severity": "WARNING",
         "action": "勾選系統「曬田後乾裂加速」模式並將補水目標改採少量多次（+4～+6 cm），避免一次灌深水造成高水頭滲漏浪費。",
+    },
+    {
+        "code": "E6",
+        "trigger": "高水頭湛水期（水位 > +3 cm）突發異常急漏（> 6 cm/日）且補水後迅速漏乾",
+        "severity": "CRITICAL",
+        "action": "高度疑似田埂鼴鼠挖洞或鼠穴管湧漏水（參考 11/17–11/23 實測案例）！立即巡檢田埂補土填洞，並在感測紀錄標註異常區間供模型自動剔除。",
     },
 ]
 

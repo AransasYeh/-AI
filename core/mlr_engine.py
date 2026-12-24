@@ -10,6 +10,9 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from .constants import DEFAULT_SLURRY_LAB, get_stage_by_dat
+from .optimizer import calculate_water_volume, evaluate_safety_alerts, solve_irrigation_mix
+
 
 TRANSPLANT_DATE = pd.Timestamp("2026-09-10 00:00:00")
 
@@ -20,21 +23,60 @@ DEFAULT_FIELD_META = {
 }
 
 
+def _self_heal_swapped_columns(df: pd.DataFrame) -> Tuple[pd.DataFrame, int]:
+    """
+    Self-heal Excel paste column-swap anomalies observed in consultant exports (e.g., FD-1081 from 11/1 onward):
+      1. water_depth <-> soil_ph swapped (water_depth in 4-14 while soil_ph >= 20 or 0)
+      2. inner_temperature / rssi / solar_voltage rotated (solar_voltage < -20 while rssi >= 0)
+    Returns (healed_df, healed_row_count).
+    """
+    healed = df.copy()
+    healed_count = 0
+
+    if {"water_depth", "soil_ph"}.issubset(healed.columns):
+        wd = healed["water_depth"]
+        ph = healed["soil_ph"]
+        swap_mask = ((wd < 15.0) & (ph >= 20.0)) | ((wd >= 4.0) & (wd <= 12.0) & (ph == 0.0))
+        if swap_mask.any():
+            healed.loc[swap_mask, "water_depth"] = ph.loc[swap_mask]
+            healed.loc[swap_mask, "soil_ph"] = wd.loc[swap_mask]
+            healed_count = int(swap_mask.sum())
+
+    if {"solar_voltage", "inner_temperature", "rssi"}.issubset(healed.columns):
+        sv = healed["solar_voltage"]
+        it = healed["inner_temperature"]
+        rs = healed["rssi"]
+        rot_mask = (sv < -20.0) & (rs >= 0.0)
+        if rot_mask.any():
+            healed.loc[rot_mask, "solar_voltage"] = it.loc[rot_mask]
+            healed.loc[rot_mask, "inner_temperature"] = rs.loc[rot_mask]
+            healed.loc[rot_mask, "rssi"] = sv.loc[rot_mask]
+            healed_count = max(healed_count, int(rot_mask.sum()))
+
+    return healed, healed_count
+
+
 def load_and_clean_sensor_data(
     bundled_paths: List[Path],
     uploaded_dfs: Optional[List[pd.DataFrame]] = None,
 ) -> pd.DataFrame:
     """
-    Load bundled FD-1081/FD-1082 CSVs plus any newly uploaded CSVs (e.g., consultant November files),
-    normalize schemas, deduplicate by (name, log_time), and tag data-quality flags.
+    Load bundled FD-1081/FD-1082 CSVs (9/24-12/21) plus any newly uploaded CSVs,
+    strip trailing blank columns, self-heal swapped columns, deduplicate by (name, log_time),
+    compute rolling 10-day EC baseline (adapts to backfill/sensor adjustment),
+    and tag quality flags including mole-burrow anomalies and dynamic blind-zone flatlines.
     """
     frames: List[pd.DataFrame] = []
     for p in bundled_paths:
         if p.exists():
-            frames.append(pd.read_csv(p))
+            d = pd.read_csv(p)
+            d = d.loc[:, ~d.columns.astype(str).str.startswith("Unnamed")]
+            frames.append(d)
     if uploaded_dfs:
         for df_u in uploaded_dfs:
-            frames.append(df_u.copy())
+            d = df_u.copy()
+            d = d.loc[:, ~d.columns.astype(str).str.startswith("Unnamed")]
+            frames.append(d)
 
     if not frames:
         return pd.DataFrame()
@@ -51,7 +93,7 @@ def load_and_clean_sensor_data(
     raw["note"] = raw["note"].fillna("").astype(str).str.strip()
 
     raw["log_time"] = pd.to_datetime(raw["log_time"], errors="coerce")
-    raw = raw.dropna(subset=["log_time", "name", "water_depth"]).copy()
+    raw = raw.dropna(subset=["log_time", "name"]).copy()
     raw["name"] = raw["name"].astype(str).str.strip()
 
     num_cols = [
@@ -71,6 +113,10 @@ def load_and_clean_sensor_data(
         else:
             raw[col] = np.nan
 
+    # Self-heal column swaps BEFORE dropping NaNs or deduplicating
+    raw, healed_count = _self_heal_swapped_columns(raw)
+    raw = raw.dropna(subset=["water_depth"]).copy()
+
     # Deduplicate (keep row with note if duplicate timestamp exists)
     raw["_has_note"] = (raw["note"] != "").astype(int)
     raw = raw.sort_values(["name", "log_time", "_has_note"]).drop_duplicates(
@@ -88,17 +134,31 @@ def load_and_clean_sensor_data(
         meta = DEFAULT_FIELD_META.get(field_name, None)
         if meta is not None:
             flat_floor = meta["flat_floor_mm"]
-            ec_base = meta["ec_base"]
         else:
-            # Auto-detect flatline floor (minimum non-zero persistent reading) & EC baseline
             pos_wd = g.loc[g["water_depth"] > 0, "water_depth"]
             flat_floor = float(pos_wd.min()) if len(pos_wd) else 20.0
-            ec_base = float(g["soil_conductivity"].quantile(0.25))
+
+        # Rolling 10-day (240h) 10th-percentile EC baseline: self-adapts to 10/08 sensor adjust & 11/23 soil backfill!
+        ec_valid = g["soil_conductivity"].where(g["soil_conductivity"] > 0.05)
+        ec_roll_base = ec_valid.rolling(window=240, min_periods=1).quantile(0.10).bfill().fillna(0.16)
 
         g["flat_floor_mm"] = flat_floor
-        g["ec_base"] = ec_base
-        g["ec_excess"] = g["soil_conductivity"] - ec_base
+        g["ec_base"] = ec_roll_base
+        g["ec_excess"] = (g["soil_conductivity"] - ec_roll_base).clip(lower=0.0)
         g["rel_water_cm"] = (g["water_depth"] - 100.0) / 10.0
+
+        # Detect dynamic low-water flatlines (water_depth <= 75 mm constant for >= 6 consecutive hrs)
+        # Catches shifted bottom floors after 11/23 soil backfill (FD-1081: 50->70mm, FD-1082: 20->30mm)
+        n_rows = len(g)
+        stuck_low = np.zeros(n_rows, dtype=bool)
+        wd_vals = g["water_depth"].to_numpy(dtype=float)
+        run_start = 0
+        for idx in range(1, n_rows + 1):
+            same = (idx < n_rows) and (wd_vals[idx] == wd_vals[run_start]) and (wd_vals[idx] <= 75.0)
+            if not same:
+                if (idx - run_start) >= 6 and wd_vals[run_start] <= 75.0:
+                    stuck_low[run_start:idx] = True
+                run_start = idx
 
         dt_hr = g["log_time"].diff().dt.total_seconds() / 3600.0
         wd_diff = g["water_depth"].diff()
@@ -107,10 +167,10 @@ def load_and_clean_sensor_data(
         ph_diff = g["soil_ph"].diff().abs()
 
         reasons = []
-        for idx in range(len(g)):
+        for idx in range(n_rows):
             r_list = []
             ts = g.at[idx, "log_time"]
-            wd = g.at[idx, "water_depth"]
+            wd = wd_vals[idx]
             note = g.at[idx, "note"]
 
             if ts < pd.Timestamp("2026-09-24 14:00:00"):
@@ -127,7 +187,9 @@ def load_and_clean_sensor_data(
                 or (idx > 0 and sm_diff.iat[idx] >= 3.0 and ec_diff.iat[idx] >= 0.02 and ph_diff.iat[idx] >= 0.15)
             ):
                 r_list.append("sensor_adjust")
-            if wd <= flat_floor:
+            if ("鼴鼠" in note) or ("補土填洞" in note):
+                r_list.append("mole_burrow")
+            if wd <= flat_floor or stuck_low[idx]:
                 r_list.append("blind_flatline")
             if idx > 0 and pd.notna(dt_hr.iat[idx]) and abs(dt_hr.iat[idx] - 1.0) < 0.1 and wd_diff.iat[idx] >= 15.0:
                 r_list.append("refill_jump")
@@ -138,7 +200,9 @@ def load_and_clean_sensor_data(
         g["is_clean"] = g["exclude_reason"] == ""
         cleaned_parts.append(g)
 
-    return pd.concat(cleaned_parts, ignore_index=True)
+    result = pd.concat(cleaned_parts, ignore_index=True)
+    result.attrs["healed_swap_rows"] = healed_count
+    return result
 
 
 def extract_recession_windows(
@@ -176,6 +240,7 @@ def extract_recession_windows(
             dec_day = float(e["soil_conductivity"] - s["soil_conductivity"]) * (24.0 / win_hours)
             is_awd = 1.0 if s["log_time"] >= t_awd else 0.0
             is_crack = 1.0 if s["log_time"] >= t_crack else 0.0
+            frac_sub120 = float((sl["water_depth"] <= 120.0).mean())
 
             rows.append({
                 "Field": field_name,
@@ -197,6 +262,8 @@ def extract_recession_windows(
                 "DAT": float((s["dat"] + e["dat"]) / 2.0),
                 "IsAWD": is_awd,
                 "IsPostCrack": is_crack,
+                "FracSub120": frac_sub120,
+                "Crack_x_Sub120": frac_sub120 * is_crack,
             })
 
     return pd.DataFrame(rows)
@@ -286,7 +353,7 @@ def fit_ols(
         "yhat": yhat,
         "residual": resid,
     })
-    for meta_col in ["Field", "StartTime", "IsPostCrack", "StartH_cm", "EC_Excess", "DAT"]:
+    for meta_col in ["Field", "StartTime", "IsPostCrack", "Crack_x_Sub120", "FracSub120", "StartH_cm", "EC_Excess", "DAT"]:
         if meta_col in df_win.columns:
             eval_df[meta_col] = df_win.loc[sub_idx, meta_col].values
 
@@ -310,14 +377,14 @@ def fit_ols(
 
 
 def run_ablation_study(awd_win: pd.DataFrame) -> pd.DataFrame:
-    """Goal 3: Stepwise sensor removal ablation proving WaterDepth + EC is the Pareto-optimal core."""
+    """Stepwise sensor removal ablation across full-season 9/24-12/21 AWD data proving WaterDepth + EC is Pareto-optimal."""
     specs = [
-        ("1. 全感測器（水位+4合1+太陽能等）", ["StartH_cm", "SoilTemp", "SoilMoist", "EC_Excess", "dEC_day", "PH", "SolarV", "DAT", "IsFD1082", "IsPostCrack"]),
-        ("2. 刪減：土壤濕度 (SoilMoist)", ["StartH_cm", "SoilTemp", "EC_Excess", "dEC_day", "PH", "SolarV", "DAT", "IsFD1082", "IsPostCrack"]),
-        ("3. 刪減：濕度 + 連網 pH", ["StartH_cm", "SoilTemp", "EC_Excess", "dEC_day", "SolarV", "DAT", "IsFD1082", "IsPostCrack"]),
-        ("4. 刪減：濕度 + pH + 土溫", ["StartH_cm", "EC_Excess", "dEC_day", "SolarV", "DAT", "IsFD1082", "IsPostCrack"]),
-        ("5. 精簡核心（水位 + EC + 田區/乾裂）", ["StartH_cm", "EC_Excess", "IsFD1082", "IsPostCrack"]),
-        ("6. 若連 EC 也刪（僅留水位計）", ["StartH_cm", "IsFD1082", "IsPostCrack"]),
+        ("1. 全感測器（水位+4合1+太陽能等）", ["StartH_cm", "SoilTemp", "SoilMoist", "EC_Excess", "dEC_day", "PH", "SolarV", "DAT", "IsFD1082", "FracSub120", "Crack_x_Sub120"]),
+        ("2. 刪減：土壤濕度 (SoilMoist)", ["StartH_cm", "SoilTemp", "EC_Excess", "dEC_day", "PH", "SolarV", "DAT", "IsFD1082", "FracSub120", "Crack_x_Sub120"]),
+        ("3. 刪減：濕度 + 連網 pH", ["StartH_cm", "SoilTemp", "EC_Excess", "dEC_day", "SolarV", "DAT", "IsFD1082", "FracSub120", "Crack_x_Sub120"]),
+        ("4. 刪減：濕度 + pH + 土溫", ["StartH_cm", "EC_Excess", "dEC_day", "SolarV", "DAT", "IsFD1082", "FracSub120", "Crack_x_Sub120"]),
+        ("5. 精簡核心（水位 + EC + 兩階段孔隙交互）", ["StartH_cm", "EC_Excess", "dEC_day", "IsFD1082", "FracSub120", "Crack_x_Sub120"]),
+        ("6. 若連 EC 也刪（僅留水位計）", ["StartH_cm", "IsFD1082", "FracSub120", "Crack_x_Sub120"]),
     ]
     rows = []
     for label, feats in specs:
@@ -424,18 +491,30 @@ def detect_blind_zone_events(
     return pd.DataFrame(events)
 
 
-def run_episode_backtest(df: pd.DataFrame, mlr_model: Dict[str, Any]) -> Tuple[pd.DataFrame, Dict[str, float]]:
-    """Backtest MLR dynamic drawdown prediction vs. Old GAS fixed 3.0 cm/day across real Oct AWD cycles."""
+def run_episode_backtest(df: pd.DataFrame, mlr_pred_model: Dict[str, Any]) -> Tuple[pd.DataFrame, Dict[str, float]]:
+    """
+    Full-season (Oct–Dec) 15-cycle backtest comparing Two-Regime MLR dynamic drawdown
+    vs. Old GAS fixed 3.0 cm/day across both pilot fields (11/17–11/23 mole-burrow window excluded).
+    """
     episodes = [
-        ("FD-1082 Cycle 1 (10/09–10/12)", "FD-1082", "2026-10-09 00:00", "2026-10-12 15:00", 1.0, 0.0),
-        ("FD-1081 Cycle 2 (10/15–10/21)", "FD-1081", "2026-10-15 00:00", "2026-10-21 09:00", 0.0, 0.0),
-        ("FD-1082 Cycle 2 (10/13–10/21)", "FD-1082", "2026-10-13 00:00", "2026-10-21 09:00", 1.0, 0.0),
-        ("FD-1081 Cycle 3 (10/25–10/27)", "FD-1081", "2026-10-25 00:00", "2026-10-27 15:00", 0.0, 1.0),
-        ("FD-1082 Cycle 3 (10/25–10/27)", "FD-1082", "2026-10-25 00:00", "2026-10-27 06:00", 1.0, 1.0),
-        ("FD-1081 Cycle 4 (10/28–10/29)", "FD-1081", "2026-10-28 11:00", "2026-10-29 16:00", 0.0, 1.0),
-        ("FD-1082 Cycle 4 (10/28–10/29)", "FD-1082", "2026-10-28 11:00", "2026-10-29 16:00", 1.0, 1.0),
+        ("FD-1082 C1 (10/09–10/12)", "FD-1082", "2026-10-09 00:00", "2026-10-12 15:00", 1.0, 0.0),
+        ("FD-1081 C2 (10/15–10/21)", "FD-1081", "2026-10-15 00:00", "2026-10-21 09:00", 0.0, 0.0),
+        ("FD-1082 C2 (10/13–10/21)", "FD-1082", "2026-10-13 00:00", "2026-10-21 09:00", 1.0, 0.0),
+        ("FD-1081 C3 (10/25–10/27)", "FD-1081", "2026-10-25 00:00", "2026-10-27 15:00", 0.0, 1.0),
+        ("FD-1082 C3 (10/25–10/27)", "FD-1082", "2026-10-25 00:00", "2026-10-27 06:00", 1.0, 1.0),
+        ("FD-1081 C4 (10/28–10/29)", "FD-1081", "2026-10-28 11:00", "2026-10-29 16:00", 0.0, 1.0),
+        ("FD-1082 C4 (10/28–10/29)", "FD-1082", "2026-10-28 11:00", "2026-10-29 16:00", 1.0, 1.0),
+        ("FD-1082 C5 (10/31–11/05)", "FD-1082", "2026-10-31 00:00", "2026-11-05 22:00", 1.0, 1.0),
+        ("FD-1081 C6 (11/07–11/11)", "FD-1081", "2026-11-07 02:00", "2026-11-11 22:00", 0.0, 1.0),
+        ("FD-1082 C6 (11/07–11/11)", "FD-1082", "2026-11-07 02:00", "2026-11-11 18:00", 1.0, 1.0),
+        ("FD-1081 C7 (11/24–11/29)", "FD-1081", "2026-11-24 01:00", "2026-11-29 22:00", 0.0, 1.0),
+        ("FD-1082 C7 (11/24–11/30)", "FD-1082", "2026-11-24 00:00", "2026-11-30 22:00", 1.0, 1.0),
+        ("FD-1081 C8 (12/01–12/06)", "FD-1081", "2026-12-01 04:00", "2026-12-06 22:00", 0.0, 1.0),
+        ("FD-1082 C8 (12/02–12/06)", "FD-1082", "2026-12-02 00:00", "2026-12-06 23:00", 1.0, 1.0),
+        ("FD-1082 C9 (12/10–12/12)", "FD-1082", "2026-12-10 00:00", "2026-12-12 22:00", 1.0, 1.0),
     ]
-    c = mlr_model["coefs"]  # [Intercept, StartH_cm, EC_Excess, IsFD1082, IsPostCrack]
+    c = mlr_pred_model["coefs"]
+    use_two_regime = len(c) >= 6  # [Intercept, StartH_cm, EC_Excess, IsFD1082, FracSub120, Crack_x_Sub120]
     rows = []
     for lbl, fname, t0, t1, is_1082, crack in episodes:
         seg = df[(df["name"] == fname) & (df["log_time"] >= pd.Timestamp(t0)) & (df["log_time"] <= pd.Timestamp(t1))]
@@ -447,8 +526,20 @@ def run_episode_backtest(df: pd.DataFrame, mlr_model: Dict[str, Any]) -> Tuple[p
         actual_days = (pd.Timestamp(t1) - pd.Timestamp(t0)).total_seconds() / 86400.0
         actual_rate = drop_cm / actual_days
         ec_ex = float(seg["ec_excess"].mean())
-        pred_rate = max(0.3, float(c[0] + c[1] * h0 + c[2] * ec_ex + c[3] * is_1082 + c[4] * crack))
-        pred_mlr_days = drop_cm / pred_rate
+
+        if use_two_regime:
+            # Analytical two-regime integration: Ponded (> 12 cm, FracSub120=0) -> Transition/Subsurface (<= 12 cm, FracSub120=1)
+            h_mid_top = (h0 + max(12.0, h1)) / 2.0 if h0 > 12.0 else h0
+            r_top = max(0.5, float(c[0] + c[1] * h_mid_top + c[2] * ec_ex + c[3] * is_1082))
+            h_mid_sub = (min(12.0, h0) + h1) / 2.0 if h1 < 12.0 else 12.0
+            r_sub = max(1.0, float(c[0] + c[1] * h_mid_sub + c[2] * ec_ex + c[3] * is_1082 + c[4] * 1.0 + c[5] * crack))
+            drop_top = max(0.0, h0 - max(12.0, h1))
+            drop_sub = max(0.0, min(12.0, h0) - h1)
+            pred_mlr_days = (drop_top / r_top) + (drop_sub / r_sub)
+        else:
+            pred_rate = max(0.3, float(c[0] + c[1] * h0 + c[2] * ec_ex + c[3] * is_1082 + c[4] * crack))
+            pred_mlr_days = drop_cm / pred_rate
+
         pred_gas_days = drop_cm / 3.0
         rows.append({
             "循環事件": lbl,
@@ -469,6 +560,7 @@ def run_episode_backtest(df: pd.DataFrame, mlr_model: Dict[str, Any]) -> Tuple[p
         "gas_mae_days": round(gas_mae, 2),
         "mlr_mae_days": round(mlr_mae, 2),
         "error_reduction_pct": round(reduction, 1),
+        "cycles_count": len(bt_df),
     }
 
 
@@ -489,29 +581,56 @@ def predict_two_stage_irrigation_timing(
 ) -> Dict[str, Any]:
     """
     Two-stage physical + MLR forecast of next irrigation time:
-      Stage A (Surface > 0 cm): MLR dynamic surface drawdown rate scaled by selected soil texture
-      Stage B (Subsurface <= 0 cm / Blind Zone): (ETc + damped percolation) / soil effective porosity (Sy)
-    Also computes 95% confidence window (+/- 1.96 * RMSE) and virtual depth when in blind zone.
+      Stage A (Ponded Surface > 0 cm): MLR dynamic surface drawdown rate scaled by selected soil texture
+      Stage B (Subsurface <= 0 cm / Blind Zone): blends MLR cracked-pore surge with (ETc + damped percolation) / Sy_top
+    Supports both 6-coef two-regime predictive model [Intercept, StartH, EC_Ex, IsFD1082, FracSub120, Crack_x_Sub120]
+    and legacy 5-coef model.
     """
     gauge_h_cm = max(0.0, curr_rel_cm + 10.0)
-    raw_mlr_rate = float(
-        mlr_coefs[0]
-        + mlr_coefs[1] * gauge_h_cm
-        + mlr_coefs[2] * ec_excess
-        + mlr_coefs[3] * is_fd1082
-        + mlr_coefs[4] * is_post_crack
-    )
-
-    # Soil texture scaling relative to Yuanchang alluvial loam baseline (paddy_perc = 1.10 cm/d)
     soil_scale = soil_cfg["paddy_perc_cm_day"] / 1.10
-    surface_rate = max(0.4, raw_mlr_rate * (0.4 + 0.6 * soil_scale) + rolling_bias_cm_day)
+
+    if len(mlr_coefs) >= 6:
+        # Ponded surface rate (> 0 cm): FracSub120 = 0
+        raw_surf = float(
+            mlr_coefs[0]
+            + mlr_coefs[1] * max(12.0, gauge_h_cm)
+            + mlr_coefs[2] * ec_excess
+            + mlr_coefs[3] * is_fd1082
+        )
+        # Transition / shallow soil pore rate (<= 0 cm): FracSub120 = 1, Crack_x_Sub120 = is_post_crack
+        raw_sub_mlr = float(
+            mlr_coefs[0]
+            + mlr_coefs[1] * min(11.0, max(5.0, gauge_h_cm))
+            + mlr_coefs[2] * ec_excess
+            + mlr_coefs[3] * is_fd1082
+            + mlr_coefs[4] * 1.0
+            + mlr_coefs[5] * is_post_crack
+        )
+    else:
+        raw_surf = float(
+            mlr_coefs[0]
+            + mlr_coefs[1] * gauge_h_cm
+            + mlr_coefs[2] * ec_excess
+            + mlr_coefs[3] * is_fd1082
+            + mlr_coefs[4] * is_post_crack
+        )
+        raw_sub_mlr = raw_surf
+
+    surface_rate = max(0.5, raw_surf * (0.4 + 0.6 * soil_scale) + rolling_bias_cm_day)
 
     # Subsurface drawdown rate (cm/day of water table drop inside stratified soil pores)
     sy_top = max(0.06, float(soil_cfg["specific_yield"]))
     sy_pan = max(0.04, float(soil_cfg.get("plowpan_yield", sy_top * 0.58)))
     etc_cm_day = etc_mm_day / 10.0
     sub_water_loss = etc_cm_day + 0.10 * surface_rate
-    subsurface_rate = max(1.0, sub_water_loss / sy_top)
+    phys_sub_rate = max(1.0, sub_water_loss / sy_top)
+
+    # Blend physical porosity rate with empirical MLR subsurface pore surge (when 6-coef model is active)
+    if len(mlr_coefs) >= 6:
+        emp_sub_rate = max(1.2, raw_sub_mlr * (0.4 + 0.6 * soil_scale))
+        subsurface_rate = max(1.0, 0.5 * phys_sub_rate + 0.5 * emp_sub_rate)
+    else:
+        subsurface_rate = phys_sub_rate
 
     # Reconstruct stratified virtual depth if sensor is flatlined in blind zone
     if is_blind_zone and blind_hours_elapsed > 0:
@@ -538,11 +657,10 @@ def predict_two_stage_irrigation_timing(
     d_trigger = days_to_reach(trigger_cm, surface_rate, subsurface_rate)
     d_redline = days_to_reach(-15.0, surface_rate, subsurface_rate)
 
-    # Confidence bounds (+/- 1.0 * RMSE for realistic operational band, capped cleanly)
-    fast_surf = surface_rate + mlr_rmse
-    slow_surf = max(0.35, surface_rate - mlr_rmse * 0.7)
-    fast_sub = (etc_cm_day + 0.10 * fast_surf) / sy_top
-    slow_sub = (etc_cm_day + 0.10 * slow_surf) / sy_top
+    fast_surf = surface_rate + mlr_rmse * 0.85
+    slow_surf = max(0.4, surface_rate - mlr_rmse * 0.65)
+    fast_sub = subsurface_rate + mlr_rmse
+    slow_sub = max(0.9, subsurface_rate - mlr_rmse * 0.8)
 
     d_trigger_early = days_to_reach(trigger_cm, fast_surf, fast_sub)
     d_trigger_late = days_to_reach(trigger_cm, slow_surf, slow_sub)
@@ -560,6 +678,160 @@ def predict_two_stage_irrigation_timing(
         "days_to_redline": round(d_redline, 2),
         "time_to_redline": now_time + timedelta(days=d_redline),
     }
+
+
+def generate_rolling_schedule(
+    now_time: datetime,
+    start_dat: int,
+    curr_rel_cm: float,
+    soil_ec: float,
+    soil_ph: float,
+    area_m2: float,
+    topo_factor: float,
+    soil_cfg: Dict[str, Any],
+    mlr_pred_coefs: np.ndarray,
+    mlr_rmse: float,
+    ec_excess: float,
+    is_fd1082: float,
+    is_post_crack: float,
+    slurry_tn_ppm: float = DEFAULT_SLURRY_LAB["tn_ppm"],
+    slurry_k_ppm: float = DEFAULT_SLURRY_LAB["k_ppm"],
+    slurry_tp_ppm: float = DEFAULT_SLURRY_LAB["tp_ppm"],
+    slurry_ec: float = DEFAULT_SLURRY_LAB["ec_ms_cm"],
+    water_ec: float = DEFAULT_SLURRY_LAB["groundwater_ec_ms_cm"],
+    mix_ec_cap: float = 1.5,
+    pump_water_m3_hr: float = 18.0,
+    pump_slurry_m3_hr: float = 12.0,
+    enforce_min_infil_hr: bool = False,
+    min_infil_hr: float = 1.0,
+    horizon_days: int = 21,
+) -> Tuple[pd.DataFrame, str]:
+    """
+    Consultant Request #8: Rolling multi-cycle Irrigation & Biogas Slurry Schedule Generator (14–30 days).
+    Projects upcoming cycles by stepping MLR two-regime drawdown + Tainan 11 phenology transitions + HiGHS LP,
+    clearly framed as a dynamic baseline schedule that must be recalibrated with live sensor readings.
+    """
+    sim_time = now_time
+    end_time = now_time + timedelta(days=horizon_days)
+    sim_dat = float(start_dat)
+    sim_level = float(curr_rel_cm)
+    sim_ec = float(soil_ec)
+    rows: List[Dict[str, Any]] = []
+
+    for cycle_idx in range(1, 12):
+        stage_now = get_stage_by_dat(int(round(sim_dat)))
+        if stage_now["key"] == "harvest_drain":
+            rows.append({
+                "序號": f"循環 {cycle_idx}",
+                "預估作業時間": sim_time.strftime("%Y/%m/%d"),
+                "DAT (天)": int(round(sim_dat)),
+                "對應生育期": stage_now["name"],
+                "觸發 ➔ 目標 (cm)": "斷水落乾待收割",
+                "建議介質": "全面斷水",
+                "總水量 (m³)": 0.0,
+                "沼液 (公噸)": 0.0,
+                "清水 (公噸)": 0.0,
+                "純氮 (kg)": 0.0,
+                "備註": "收割前 10–14 天全面斷水落乾，無需排程進水。",
+            })
+            break
+
+        fc = predict_two_stage_irrigation_timing(
+            now_time=sim_time,
+            curr_rel_cm=sim_level,
+            trigger_cm=stage_now["trigger_cm"],
+            mlr_coefs=mlr_pred_coefs,
+            mlr_rmse=mlr_rmse,
+            ec_excess=max(0.0, ec_excess),
+            is_fd1082=is_fd1082,
+            is_post_crack=is_post_crack if sim_dat >= 44 else 0.0,
+            soil_cfg=soil_cfg,
+            etc_mm_day=stage_now["etc_mm_day"],
+        )
+        wait_days = max(0.25, float(fc["days_to_trigger"])) if sim_level > stage_now["trigger_cm"] else 0.0
+        event_time = sim_time + timedelta(days=wait_days)
+        if event_time > end_time:
+            break
+
+        event_dat = int(round(sim_dat + wait_days))
+        event_stage = get_stage_by_dat(event_dat)
+        if event_stage["key"] == "harvest_drain":
+            break
+
+        start_lvl = min(sim_level, float(event_stage["trigger_cm"]))
+        target_lvl = float(event_stage["target_cm"])
+        vol_res = calculate_water_volume(
+            area_m2=area_m2,
+            curr_cm=start_lvl,
+            target_cm=target_lvl,
+            topo_factor=topo_factor,
+            porosity=soil_cfg["specific_yield"],
+            plowpan_porosity=soil_cfg.get("plowpan_yield", soil_cfg["specific_yield"] * 0.58),
+        )
+        _, locked, reasons = evaluate_safety_alerts(
+            dat=event_dat,
+            curr_cm=start_lvl,
+            soil_ec=sim_ec,
+            soil_ph=soil_ph,
+            stage_cfg=event_stage,
+        )
+        mix = solve_irrigation_mix(
+            total_vol_m3=vol_res["calibrated_vol_m3"],
+            area_m2=area_m2,
+            stage_cfg=event_stage,
+            slurry_locked=locked,
+            slurry_tn_ppm=slurry_tn_ppm,
+            slurry_k_ppm=slurry_k_ppm,
+            slurry_tp_ppm=slurry_tp_ppm,
+            slurry_ec=slurry_ec,
+            water_ec=water_ec,
+            mix_ec_cap=mix_ec_cap,
+            pump_water_m3_hr=pump_water_m3_hr,
+            pump_slurry_m3_hr=pump_slurry_m3_hr,
+            enforce_min_infil_hr=enforce_min_infil_hr,
+            min_infil_hr=min_infil_hr,
+        )
+        note_str = (
+            f"建議節流 ≤ {mix['safe_slurry_flow_m3_hr']:.2f} m³/hr 符 ≥{min_infil_hr:.1f}hr 入滲"
+            if (enforce_min_infil_hr and not mix["infil_compliant"])
+            else (reasons[0] if reasons else mix["binding_constraint"])
+        )
+        rows.append({
+            "序號": f"循環 {cycle_idx}",
+            "預估作業時間": event_time.strftime("%Y/%m/%d %H:%M"),
+            "DAT (天)": event_dat,
+            "對應生育期": event_stage["name"],
+            "觸發 ➔ 目標 (cm)": f"{start_lvl:+.1f} ➔ {target_lvl:+.1f}",
+            "建議介質": mix["medium_short"],
+            "總水量 (m³)": mix["total_m3"],
+            "沼液 (公噸)": mix["slurry_m3"],
+            "清水 (公噸)": mix["water_m3"],
+            "純氮 (kg)": mix["n_kg"],
+            "備註": note_str,
+        })
+
+        # Advance state to post-refill equilibrium (add 0.25 day refill duration)
+        sim_time = event_time + timedelta(hours=6)
+        sim_dat = float(event_dat) + 0.25
+        sim_level = target_lvl
+        sim_ec = max(0.15, 0.7 * sim_ec + 0.3 * mix["mix_ec"])
+
+    sched_df = pd.DataFrame(rows)
+    md_lines = [
+        f"# 📅 未來 {horizon_days} 天滾動式 AWD 灌溉與沼液排程建議表",
+        f"- **推演基準時間**：{now_time.strftime('%Y-%m-%d %H:%M')}（DAT = {start_dat} 天，土質：{soil_cfg['label']}）",
+        "- **⚠️ 動態校正聲明**：本表依當前實測狀態與 MLR 兩階段水文模型推演，供田間人力與沼液槽車調度參考；實際作業仍須由現場水位計與 EC 感測器逐日回授校正（遇異常降雨、高溫或鼠洞滲漏時須重新運算）。",
+        "",
+    ]
+    if len(sched_df):
+        cols = list(sched_df.columns)
+        md_lines.append("| " + " | ".join(cols) + " |")
+        md_lines.append("| " + " | ".join(["---"] * len(cols)) + " |")
+        for _, r in sched_df.iterrows():
+            md_lines.append("| " + " | ".join(str(r[c]) for c in cols) + " |")
+    else:
+        md_lines.append("未來推演視窗內尚未到達下一次補水觸發門檻。")
+    return sched_df, "\n".join(md_lines)
 
 
 def compute_sensor_cv_audit(df: pd.DataFrame) -> pd.DataFrame:
