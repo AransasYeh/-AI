@@ -30,13 +30,14 @@
     "water_temp_c": 34.6
   },
   "baseline_kpis": {
-    "clean_water_saved_m3": 67.60,
-    "clean_water_saving_pct": 40.7,
+    "clean_water_saved_m3": 70.90,
+    "clean_water_saving_pct": 30.7,
+    "clean_water_saving_ex_mole_pct": 37.4,
     "slurry_utilized_tons": 45.64,
     "slurry_applications_count": 4,
     "chem_n_replaced_kg": 5.16,
     "chem_k2o_replaced_kg": 6.98,
-    "net_carbon_offset_kg_co2e": 39.58
+    "net_carbon_offset_kg_co2e": 47.36
   },
   "operations": [
     {
@@ -168,6 +169,71 @@
       "tn_ppm": 113.0,
       "k_ppm": 127.0,
       "note_template": "AWD 循環 8 純清水回補至 +8.0 cm（核算 {vol_m3:.2f} m³），EC 降至 0.21 dS/m，防倒伏與過量氮影響食味值。"
+    },
+    {
+      "date": "2026-11-23",
+      "dat": 74,
+      "op_type": "鼴鼠異常排除復水",
+      "stage": "登熟灌漿期",
+      "water_change": "-7.0 → +11.0 cm",
+      "total_vol_m3": 15.68,
+      "slurry_t": 0.00,
+      "water_t": 15.68,
+      "tn_ppm": 113.0,
+      "k_ppm": 127.0,
+      "note_template": "11/17–11/23 鼴鼠挖洞異常流失，當日補土填洞排除異常後自動補水復原（雙田微地形推算 {vol_m3:.2f} m³，因流量計遭鼠咬損改由水位差換算）。"
+    },
+    {
+      "date": "2026-12-01",
+      "dat": 82,
+      "op_type": "AWD 循環 9（登熟自動補水）",
+      "stage": "登熟灌漿期",
+      "water_change": "-7.0 → +10.0 cm",
+      "total_vol_m3": 14.92,
+      "slurry_t": 0.00,
+      "water_t": 14.92,
+      "tn_ppm": 113.0,
+      "k_ppm": 127.0,
+      "note_template": "登熟期純清水自動補水至 +10.0 cm（核算 {vol_m3:.2f} m³），嚴格鎖死沼液確保台南 11 號米質與食味值。"
+    },
+    {
+      "date": "2026-12-09",
+      "dat": 90,
+      "op_type": "AWD 循環 10（登熟後期補水）",
+      "stage": "登熟灌漿期",
+      "water_change": "-7.0 → +10.0 cm",
+      "total_vol_m3": 14.33,
+      "slurry_t": 0.00,
+      "water_t": 14.33,
+      "tn_ppm": 113.0,
+      "k_ppm": 127.0,
+      "note_template": "歷經 8 天自然落乾後純清水自動補水（核算 {vol_m3:.2f} m³）；註：現場自動補水多灌至 +10 cm，若改依系統 AI 鎖定 +5~+6 cm 可再多節水。"
+    },
+    {
+      "date": "2026-12-13",
+      "dat": 94,
+      "op_type": "AWD 循環 11（收穫前補水）",
+      "stage": "登熟後期",
+      "water_change": "-7.0 → +10.0 cm",
+      "total_vol_m3": 14.25,
+      "slurry_t": 0.00,
+      "water_t": 14.25,
+      "tn_ppm": 113.0,
+      "k_ppm": 127.0,
+      "note_template": "收穫前最後一次純清水常規自動補水（核算 {vol_m3:.2f} m³），維持根系活度助稻穀充實飽滿。"
+    },
+    {
+      "date": "2026-12-19",
+      "dat": 100,
+      "op_type": "收穫前淺水微調",
+      "stage": "收穫前轉銜期",
+      "water_change": "+4.0 → +6.0 cm",
+      "total_vol_m3": 2.69,
+      "slurry_t": 0.00,
+      "water_t": 2.69,
+      "tn_ppm": 113.0,
+      "k_ppm": 127.0,
+      "note_template": "短暫微調補水（核算 {vol_m3:.2f} m³），隨後自然緩降落乾準備進入收割期（數據同步至 12/21）。"
     }
   ],
   "daily_trend": [
@@ -193,6 +259,18 @@
     {"date": "2026-11-10", "water_cm": 6.5, "ec": 0.22, "ph": 7.3, "temp": 22.4, "event": "AWD 循環 6：抽穗開花期補水"},
     {"date": "2026-11-15", "water_cm": -4.0, "ec": 0.29, "ph": 7.2, "temp": 21.2, "event": "齊穗後好氧落乾"},
     {"date": "2026-11-17", "water_cm": 7.0, "ec": 0.26, "ph": 7.1, "temp": 20.6, "event": "AWD 循環 7：補水與尾批沼液"},
-    {"date": "2026-11-20", "water_cm": 8.0, "ec": 0.21, "ph": 7.0, "temp": 19.8, "event": "AWD 循環 8：純清水回補至 +8.0 cm，EC 降至 0.21"}
+    {"date": "2026-11-20", "water_cm": 8.0, "ec": 0.21, "ph": 7.0, "temp": 19.8, "event": "AWD 循環 8：純清水回補至 +8.0 cm，EC 降至 0.21"},
+    {"date": "2026-11-23", "water_cm": 11.0, "ec": 0.19, "ph": 7.2, "temp": 21.1, "event": "補土填洞排除鼴鼠異常並自動補水復原"},
+    {"date": "2026-11-27", "water_cm": 5.0, "ec": 0.15, "ph": 7.1, "temp": 21.9, "event": "登熟期自然穩定落乾中"},
+    {"date": "2026-11-30", "water_cm": -7.0, "ec": 0.21, "ph": 7.2, "temp": 20.4, "event": "AWD 循環 9 落乾達觸發底限"},
+    {"date": "2026-12-01", "water_cm": 10.0, "ec": 0.18, "ph": 7.1, "temp": 21.5, "event": "AWD 循環 9：登熟期純清水自動補水"},
+    {"date": "2026-12-05", "water_cm": 3.0, "ec": 0.16, "ph": 7.2, "temp": 22.6, "event": "表水緩慢消退進入轉折期"},
+    {"date": "2026-12-07", "water_cm": -7.0, "ec": 0.24, "ph": 7.2, "temp": 24.1, "event": "AWD 循環 10 落乾盲區警戒（EC 濃縮至 0.24）"},
+    {"date": "2026-12-09", "water_cm": 5.0, "ec": 0.19, "ph": 7.3, "temp": 24.5, "event": "AWD 循環 10：純清水自動補水"},
+    {"date": "2026-12-12", "water_cm": -7.0, "ec": 0.21, "ph": 7.4, "temp": 22.1, "event": "AWD 循環 11 落乾達觸發線"},
+    {"date": "2026-12-13", "water_cm": 10.0, "ec": 0.23, "ph": 7.3, "temp": 23.3, "event": "AWD 循環 11：收穫前最後常規補水"},
+    {"date": "2026-12-17", "water_cm": 4.0, "ec": 0.16, "ph": 7.2, "temp": 21.1, "event": "登熟後期穩態自然退水"},
+    {"date": "2026-12-19", "water_cm": 5.0, "ec": 0.16, "ph": 7.2, "temp": 21.0, "event": "收穫前短暫淺水微調"},
+    {"date": "2026-12-21", "water_cm": 3.0, "ec": 0.16, "ph": 7.3, "temp": 16.8, "event": "12/21 最新同步：緩降落乾待收割"}
   ]
 }
