@@ -308,11 +308,11 @@ def plot_ablation_bar(ablation_df: pd.DataFrame) -> go.Figure:
 
 
 def plot_war_room_trend(trend_df: pd.DataFrame) -> go.Figure:
-    """Upgraded interactive GAS Tab 2 multi-parameter historical trend (09/24 - 11/20)."""
+    """Upgraded interactive GAS Tab 2 multi-parameter historical trend (09/24 - 12/21)."""
     fig = make_subplots(
         rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.10,
         row_heights=[0.55, 0.45],
-        subplot_titles=("全期田間水位演變（相對土面 cm）", "電導度 EC、酸鹼度 pH 與水溫／表溫同步演變"),
+        subplot_titles=("全期田間水位演變（09/24–12/21，相對土面 cm）", "電導度 EC、酸鹼度 pH 與水溫／表溫同步演變"),
         specs=[[{"secondary_y": False}], [{"secondary_y": True}]],
     )
 
@@ -343,7 +343,7 @@ def plot_war_room_trend(trend_df: pd.DataFrame) -> go.Figure:
         hovertemplate="%{x}<br>溫度：%{y:.1f} °C<extra></extra>",
     ), row=2, col=1, secondary_y=True)
 
-    fig.update_yaxes(title_text="水位 (cm)", range=[-9, 13], row=1, col=1)
+    fig.update_yaxes(title_text="水位 (cm)", range=[-9, 14], row=1, col=1)
     fig.update_yaxes(title_text="EC (dS/m)", range=[0.08, 0.45], row=2, col=1, secondary_y=False)
     fig.update_yaxes(title_text="pH / 溫度 (°C)", row=2, col=1, secondary_y=True)
     fig.update_layout(
