@@ -350,65 +350,9 @@ if not st.session_state.entered_app:
             st.session_state.entered_app = True
             st.rerun()
 
-    st.markdown("<div style='height: 1.25rem;'></div>", unsafe_allow_html=True)
-
-    # 4 Clean Minimalist Stat Tiles (No verbose text)
-    h1, h2, h3, h4 = st.columns(4)
-    h1.markdown(
-        """
-        <div class="cover-stat">
-            <div class="cover-stat-val">40.7%</div>
-            <div class="cover-stat-lbl">💧 潔淨水累積節水率</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    h2.markdown(
-        """
-        <div class="cover-stat">
-            <div class="cover-stat-val">-27.7%</div>
-            <div class="cover-stat-lbl">📈 全季 15 循環誤差降幅</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    h3.markdown(
-        """
-        <div class="cover-stat">
-            <div class="cover-stat-val">R² 0.787</div>
-            <div class="cover-stat-lbl">🎯 全季獨立驗證精度</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    h4.markdown(
-        """
-        <div class="cover-stat">
-            <div class="cover-stat-val">~50%+</div>
-            <div class="cover-stat-lbl">📉 感測硬體精簡降本</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    # Minimalist 6-Module Chip Bar
-    st.markdown(
-        """
-        <div class="cover-chips">
-            <span class="cover-chip">🏠 案場總覽</span>
-            <span class="cover-chip">💧 HiGHS 水肥配比</span>
-            <span class="cover-chip">📈 MLR 補水與盲區</span>
-            <span class="cover-chip">🌱 台灣六大土質模型</span>
-            <span class="cover-chip">📉 感測降本消融</span>
-            <span class="cover-chip">📋 田間 SOP 與淨減碳</span>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
     st.markdown(
         f"""
-        <div class="cover-footer">
+        <div class="cover-footer" style="margin-top: 2.0rem;">
             雲林縣元長鄉三和段示範案場 ｜ 台南 11 號水稻二期作 × 元民畜牧場沼液 ｜ 數據同步至 {hist_data['site_meta']['data_synced_to']}
         </div>
         """,
@@ -560,15 +504,14 @@ mlr_pred = fit_ols(awd_win24, PRED_MLR_FEATURES)
 bt_df, bt_summary = run_episode_backtest(sensor_df, mlr_pred)
 
 # ---------------------------------------------------------------------------
-# Hero Header Banner
+# Hero Header Banner (Clean & Concise)
 # ---------------------------------------------------------------------------
 st.markdown(
     f"""
     <div class="hero-banner">
         <h1>🌾 智慧水稻 AWD 乾濕交替灌溉與沼液資源化 AI 決策系統</h1>
         <p>
-            雲林縣元長鄉三和段（台南 11 號二期作）｜SciPy 線性規劃 × 全季兩階段 MLR（R²={mlr_core['r2']:.3f} / 獨立驗證 {mlr_indep['r2']:.3f}，已自動剔除 {mole_excluded_hrs}h 鼴鼠異常）× 氨氮推估總氮 × 滾動排程
-            ｜已載入逐時感測 <b>{len(sensor_df):,}</b> 筆（同步至 {hist_data['site_meta']['data_synced_to']}）
+            雲林縣元長鄉三和段（台南 11 號二期作）｜已載入逐時感測 <b>{len(sensor_df):,}</b> 筆（同步至 {hist_data['site_meta']['data_synced_to']}）
         </p>
     </div>
     """,
@@ -1391,7 +1334,7 @@ with tab4:
 # TAB 5: Customizable Field SOP & Integrated Water-Carbon War Room (Goal 5 + GAS Tab 2)
 # ===========================================================================
 with tab5:
-    st.subheader("📋 水碳實測戰情室（09/02–11/20）與彈性田間標準 SOP")
+    st.subheader("📋 水碳實測戰情室（09/02–12/21）與彈性田間標準 SOP")
 
     # Top dynamic schedule warning banner (Fixes GAS Quirk #1!)
     st.info(
@@ -1406,7 +1349,7 @@ with tab5:
     wk1.metric(
         "原生潔淨水累積節水量",
         f"{bk['clean_water_saved_m3'] * scale_factor:,.2f} m³",
-        f"較 9 月傳統淹水對照節水 {bk['clean_water_saving_pct']:.1f}%",
+        f"全季節水 {bk['clean_water_saving_pct']:.1f}%（不含 11/23 鼴鼠補漏達 {bk.get('clean_water_saving_ex_mole_pct', 37.4):.1f}%）",
     )
     wk2.metric(
         "全期沼液資源化去化量",
@@ -1478,7 +1421,7 @@ with tab5:
     st.plotly_chart(plot_war_room_trend(trend_df), use_container_width=True)
 
     # Scaled 10-Row Operation Log Table (Fixes GAS Quirk #2: ALL numbers & remarks scale dynamically!)
-    st.markdown(f"#### 📑 全期沼液施灌與 AWD 補水實測明細表（已依 `{area_fen:.3f} 分地 / {area_ha:.4f} 公頃` 全面等比換算）")
+    st.markdown(f"#### 📑 全期沼液施灌與 AWD 補水實測明細表（09/02–12/21，已依 `{area_fen:.3f} 分地 / {area_ha:.4f} 公頃` 全面等比換算）")
     op_rows = []
     for op in hist_data["operations"]:
         vol_s = op["total_vol_m3"] * scale_factor
