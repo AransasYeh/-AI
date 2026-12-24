@@ -7,6 +7,22 @@ from scipy.optimize import linprog
 from .constants import DEFAULT_SLURRY_LAB, NH3_TO_TN_MODES, QIAN_2023_GHG_PARAMS, get_stage_by_dat
 
 
+def format_pump_duration(minutes: float) -> str:
+    """
+    Format pump runtime in human-readable Traditional Chinese, auto-converting >= 60 minutes into hours + minutes.
+    Examples: 0 -> '0 分鐘', 45 -> '45 分鐘', 60 -> '1 小時', 90 -> '1 小時 30 分鐘', 2147 -> '35 小時 47 分鐘'.
+    """
+    total_min = int(round(max(0.0, float(minutes))))
+    if total_min == 0:
+        return "0 分鐘"
+    if total_min < 60:
+        return f"{total_min} 分鐘"
+    hrs, rem = divmod(total_min, 60)
+    if rem == 0:
+        return f"{hrs} 小時"
+    return f"{hrs} 小時 {rem} 分鐘"
+
+
 def estimate_tn_from_ammonia(
     nh3_n_ppm: float,
     mode: str = "aerated_lit",

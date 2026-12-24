@@ -290,13 +290,13 @@ QIAN_2023_GHG_PARAMS: Dict[str, Any] = {
 DEFAULT_SENSOR_BOM: List[Dict[str, Any]] = [
     {
         "id": "water_level",
-        "name": "打孔 PVC 管水位計（壓力式／超音波，埋深 -10 cm）",
+        "name": "電子式水尺水位計（阿龜微氣候 AgriWeather，精度 1 cm、埋深 -10 cm）",
         "category": "核心必留",
         "unit_cost_ntd": 8500,
         "annual_maint_ntd": 1000,
         "keep_recommended": True,
-        "ablation_impact": "核心應變數來源（移除則無法直接監測 AWD 水位；實體僅埋深 -10 cm 須搭盲區模型）",
-        "replacement": "保留（搭配盲區虛擬水位演算法，免加裝昂貴深層地下水位井）",
+        "ablation_impact": "核心應變數來源（1 cm 階梯解析度、埋深 -10 cm；搭盲區模型可免挖深井）",
+        "replacement": "保留（結合盲區虛擬水位演算法，免加裝昂貴深層地下水位井）",
     },
     {
         "id": "ec_probe",
@@ -305,12 +305,12 @@ DEFAULT_SENSOR_BOM: List[Dict[str, Any]] = [
         "unit_cost_ntd": 6500,
         "annual_maint_ntd": 1200,
         "keep_recommended": True,
-        "ablation_impact": "全季 9/24–12/21 移除後 MLR Adj R² 驟降 0.079；盲區期間唯一持續響應指標",
+        "ablation_impact": "全季 B4 清洗後移除 EC 會使 Adj R² 驟降 0.087；盲區期間唯一持續響應指標",
         "replacement": "保留（同時負責鹽害鎖閥、滾動基準自癒與盲區蒸散濃縮驗證）",
     },
     {
         "id": "iot_gateway",
-        "name": "IoT 通訊主機＋太陽能供電模組",
+        "name": "太陽能 IoT 田間感測主機（阿龜微氣候 Field Sensor）",
         "category": "核心必留",
         "unit_cost_ntd": 14000,
         "annual_maint_ntd": 1500,

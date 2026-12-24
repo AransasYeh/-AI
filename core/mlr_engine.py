@@ -151,7 +151,9 @@ def load_and_clean_sensor_data(
         # Catches shifted bottom floors after 11/23 soil backfill (FD-1081: 50->70mm, FD-1082: 20->30mm)
         n_rows = len(g)
         stuck_low = np.zeros(n_rows, dtype=bool)
+        stuck_high = np.zeros(n_rows, dtype=bool)
         wd_vals = g["water_depth"].to_numpy(dtype=float)
+
         run_start = 0
         for idx in range(1, n_rows + 1):
             same = (idx < n_rows) and (wd_vals[idx] == wd_vals[run_start]) and (wd_vals[idx] <= 75.0)
@@ -159,6 +161,19 @@ def load_and_clean_sensor_data(
                 if (idx - run_start) >= 6 and wd_vals[run_start] <= 75.0:
                     stuck_low[run_start:idx] = True
                 run_start = idx
+
+        # Detect upper auto-fill hold plateaus (water_depth >= 190 mm constant for >= 12 consecutive hrs)
+        run_start = 0
+        for idx in range(1, n_rows + 1):
+            same = (idx < n_rows) and (wd_vals[idx] == wd_vals[run_start]) and (wd_vals[idx] >= 190.0)
+            if not same:
+                if (idx - run_start) >= 12 and wd_vals[run_start] >= 190.0:
+                    stuck_high[run_start:idx] = True
+                run_start = idx
+
+        # Detect first mole-burrow discovery timestamp to apply 48h pre-discovery leak buffer
+        mole_rows = g.loc[g["note"].str.contains("鼴鼠", na=False), "log_time"]
+        mole_first_ts = mole_rows.iloc[0] if len(mole_rows) else None
 
         dt_hr = g["log_time"].diff().dt.total_seconds() / 3600.0
         wd_diff = g["water_depth"].diff()
@@ -189,8 +204,12 @@ def load_and_clean_sensor_data(
                 r_list.append("sensor_adjust")
             if ("鼴鼠" in note) or ("補土填洞" in note):
                 r_list.append("mole_burrow")
+            elif mole_first_ts is not None and (mole_first_ts - pd.Timedelta(hours=48)) <= ts <= mole_first_ts:
+                r_list.append("mole_buffer_48h")
             if wd <= flat_floor or stuck_low[idx]:
                 r_list.append("blind_flatline")
+            if stuck_high[idx]:
+                r_list.append("upper_hold")
             if idx > 0 and pd.notna(dt_hr.iat[idx]) and abs(dt_hr.iat[idx] - 1.0) < 0.1 and wd_diff.iat[idx] >= 15.0:
                 r_list.append("refill_jump")
 
@@ -233,7 +252,8 @@ def extract_recession_windows(
             if sl["water_depth"].diff().iloc[1:].max() >= 10.0:
                 continue
             drop_mm = float(s["water_depth"] - e["water_depth"])
-            if drop_mm < 0.0:
+            # B4 physical rule: exclude zero-drop 24h flatlines (unlogged rain / auto micro-refill / 1 cm staff-gauge stall)
+            if drop_mm <= 0.0:
                 continue
 
             rate_cm_day = (drop_mm / 10.0) * (24.0 / win_hours)
