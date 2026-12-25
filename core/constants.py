@@ -24,21 +24,28 @@ DEFAULT_SLURRY_LAB: Dict[str, Any] = {
     "groundwater_ec_ms_cm": 0.15,
 }
 
-# 氨氮 (NH3-N) 即時感測器推估總氮 (TN) 換算模式（依顧問公司提供之好氧曝氣文獻與 10/11 實測驗證）
+# 氨氮 (NH3-N) 即時感測器推估總氮 (TN) 換算模式（整合 2026/10/12 設備 20210426150103 實測與台宇檢驗率定）
 NH3_TO_TN_MODES: Dict[str, Dict[str, Any]] = {
+    "yuanchang_calibrated": {
+        "label": "元民案場台宇實測率定（NH₃-N 佔 TN 62.4%，×1.60）",
+        "nh3_frac_low": 0.60,   # 實測保守上限 (×1.67)
+        "nh3_frac_high": 0.65,  # 實測下限 (×1.54)
+        "nh3_frac_mid": 70.5 / 113.0,  # 10/12 原液穩態 70.5 ÷ 台宇 113.0 = 62.4%
+        "description": "依 10/12 設備 20210426150103 原液穩態（70.5 mg/L）對照台宇檢驗（TN 113、TKN 82.9、NO₃-N 26.9）率定為 62.4%；16:00 混灌實測 49.18 mg/L ➔ 推估入田 TN 約 78.8 mg/L（區間 75.7–82.0）。",
+    },
     "aerated_lit": {
         "label": "好氧曝氣處理沼液（文獻標準：NH₃-N 佔 TN 40%–60%）",
         "nh3_frac_low": 0.40,   # 保守上限：TN_high = NH3 / 0.40 (×2.50)
         "nh3_frac_high": 0.60,  # 下限：TN_low = NH3 / 0.60 (×1.67)
         "nh3_frac_mid": 0.50,
-        "description": "經好氧曝氣處理後，部分氨氮硝化為硝酸鹽氮或揮發，氨氮佔總氮比值約 40%–60%。10/11 實測入田氨氮 45 ppm ➔ 推估 TN 75–113 ppm，與台宇檢驗 113 ppm 吻合。",
+        "description": "經好氧曝氣處理後，部分氨氮硝化為硝酸鹽氮或揮發，氨氮佔總氮比值約 40%–60%。10/12 實測 49.18 mg/L ➔ 推估 TN 82.0–123.0 mg/L。",
     },
     "consultant_1_to_3": {
         "label": "顧問公司保守經驗倍數（1 : 3，即 NH₃-N 佔 TN 約 33.3%）",
         "nh3_frac_low": 0.30,
         "nh3_frac_high": 0.40,
         "nh3_frac_mid": 1.0 / 3.0,
-        "description": "深度曝氣或法規嚴格防超氮情境下採 1:3 經驗換算（TN ≈ 3 × NH₃-N），最能確保總氮不超標。",
+        "description": "深度曝氣或法規嚴格防超氮情境下採 1:3 經驗換算（TN ≈ 3 × NH₃-N；49.18 mg/L ➔ 147.5 mg/L），最能確保總氮不超標。",
     },
     "anaerobic_raw": {
         "label": "厭氧發酵未曝氣原液（NH₃-N 佔 TN 65%–75%）",
@@ -286,87 +293,99 @@ QIAN_2023_GHG_PARAMS: Dict[str, Any] = {
     "n2o_n_to_n2o": 44.0 / 28.0,        # Stoichiometric conversion N2O-N -> N2O
 }
 
-# Sensor BOM & Soft-Sensor Replacement Matrix (Goal 3: Editable Market Reference NTD)
+# Sensor BOM & Soft-Sensor Replacement Matrix
+# Calibrated to actual vendor quotation (2026-12-25): NT$ 30,000 / set (2 sets = NT$ 60,000)
+# Package includes: Solar+Li-ion Cat.1 Gateway & Mounting + Electronic Staff Gauge + 3-in-1 Soil (Temp/Moist/EC) + Inline pH
+ACTUAL_QUOTE_PER_SET_NTD = 30000
+
 DEFAULT_SENSOR_BOM: List[Dict[str, Any]] = [
     {
+        "id": "iot_gateway",
+        "name": "長距離 Cat.1 無線主機＋太陽能／鋰電充放系統＋角鋼（實報拆算）",
+        "category": "現有套件・核心必留",
+        "in_actual_quote": True,
+        "unit_cost_ntd": 12000,
+        "annual_maint_ntd": 1200,
+        "keep_recommended": True,
+        "ablation_impact": "支援太陽能／市電雙供電，並附帶免費 solar_voltage（日照代理）與 inner_temperature",
+        "replacement": "保留（一機多用，免加購獨立微氣象站與氣溫計）",
+    },
+    {
         "id": "water_level",
-        "name": "電子式水尺水位計（阿龜微氣候 AgriWeather，精度 1 cm、埋深 -10 cm）",
-        "category": "核心必留",
-        "unit_cost_ntd": 8500,
-        "annual_maint_ntd": 1000,
+        "name": "電子式水尺水位計（阿龜微氣候，精度 1 cm、埋深 -10 cm）（實報拆算）",
+        "category": "現有套件・核心必留",
+        "in_actual_quote": True,
+        "unit_cost_ntd": 8000,
+        "annual_maint_ntd": 800,
         "keep_recommended": True,
         "ablation_impact": "核心應變數來源（1 cm 階梯解析度、埋深 -10 cm；搭盲區模型可免挖深井）",
-        "replacement": "保留（結合盲區虛擬水位演算法，免加裝昂貴深層地下水位井）",
+        "replacement": "保留（結合分層盲區演算法，免加裝昂貴深層地下水位井）",
     },
     {
         "id": "ec_probe",
-        "name": "表土／田水電導度 (EC) 探頭",
-        "category": "核心必留",
-        "unit_cost_ntd": 6500,
-        "annual_maint_ntd": 1200,
+        "name": "土壤電導度 (EC) 感測核心（0–20,000 µS/cm，現封裝於三合一）（實報拆算）",
+        "category": "現有套件・核心必留",
+        "in_actual_quote": True,
+        "unit_cost_ntd": 3500,
+        "annual_maint_ntd": 800,
         "keep_recommended": True,
-        "ablation_impact": "全季 B4 清洗後移除 EC 會使 Adj R² 驟降 0.087；盲區期間唯一持續響應指標",
+        "ablation_impact": "全季移除 EC 會使 Adj R² 驟降 -0.087；盲區期間唯一持續響應指標",
         "replacement": "保留（同時負責鹽害鎖閥、滾動基準自癒與盲區蒸散濃縮驗證）",
     },
     {
-        "id": "iot_gateway",
-        "name": "太陽能 IoT 田間感測主機（阿龜微氣候 Field Sensor）",
-        "category": "核心必留",
-        "unit_cost_ntd": 14000,
-        "annual_maint_ntd": 1500,
-        "keep_recommended": True,
-        "ablation_impact": "附帶免費 solar_voltage（日照／陰雨代理）與 inner_temperature",
-        "replacement": "保留（一機多用，取代獨立日照計與氣溫站）",
-    },
-    {
-        "id": "soil_moisture",
-        "name": "土壤體積含水量 (TDR／電容式濕度探頭)",
-        "category": "建議刪減",
-        "unit_cost_ntd": 7500,
-        "annual_maint_ntd": 1000,
+        "id": "soil_moist_temp",
+        "name": "土壤三合一附加通道（濕度 0–50% ＋ 土溫 0–70°C）（實報差價拆算）",
+        "category": "現有套件・改單EC可精簡",
+        "in_actual_quote": True,
+        "unit_cost_ntd": 1500,
+        "annual_maint_ntd": 0,
         "keep_recommended": False,
-        "ablation_impact": "全季 3 個月實測 CV 僅 1.9%（鎖死於 34–38%），移除後 Adj R² 反升 +0.001",
-        "replacement": "由「水位計＋孔隙率 Sy 軟感測模型」完全替代",
+        "ablation_impact": "全季濕度 CV 僅 1.9% 鎖死、土溫無增益；若廠商僅售三合一可維持，新採購改單 EC 探頭可省差價",
+        "replacement": "由「水位計＋孔隙率 Sy」與「主機內溫＋DAT」完全替代",
     },
     {
         "id": "inline_ph",
-        "name": "埋設式連網土壤 pH 電極（單田常駐）",
-        "category": "建議刪減（改手持替代）",
-        "unit_cost_ntd": 8000,
-        "annual_maint_ntd": 3000,
+        "name": "獨立埋設式連網土壤 pH 感測器（實報拆算）",
+        "category": "現有套件・建議刪減",
+        "in_actual_quote": True,
+        "unit_cost_ntd": 5000,
+        "annual_maint_ntd": 2500,
         "keep_recommended": False,
-        "ablation_impact": "顧問公司實務確認埋設式 pH 易漂移失真（8.1–9.4 未影響稻作），移除後 Max VIF 由 15.0 降至 5.2",
-        "replacement": "改用 1 支平價「手持式 pH 計（NT$1,500）」於施灌沼液前快篩即可",
-    },
-    {
-        "id": "soil_temp",
-        "name": "獨立埋設式土壤溫度探頭",
-        "category": "建議刪減",
-        "unit_cost_ntd": 3500,
-        "annual_maint_ntd": 500,
-        "keep_recommended": False,
-        "ablation_impact": "移除後 MLR ΔAdj R² 僅 -0.002，季節趨勢已由 DAT 與主機內溫代理",
-        "replacement": "以主機免費 inner_temperature ＋ 生育日齡 DAT 替代",
+        "ablation_impact": "顧問公司實務確認長期埋設易漂移失真（8.1–9.4 未傷稻），且玻璃電極每年需頻繁校正／更換耗材",
+        "replacement": "刪減單站常駐埋設 pH，改用全場共用 1 支「手持式 pH 計（NT$1,500）」施灌前快篩",
     },
     {
         "id": "weather_station",
-        "name": "田間微氣象站（日照／風速／溫濕度）",
-        "category": "建議刪減（免加購）",
+        "name": "【擴場免加購】田間微氣象站（日照／風速／溫濕度）",
+        "category": "軟感測免加購",
+        "in_actual_quote": False,
         "unit_cost_ntd": 28000,
         "annual_maint_ntd": 3500,
         "keep_recommended": False,
-        "ablation_impact": "農試所二期作 ETc 曲線＋主機 solar_voltage 已可有效代理日照與陰雨",
-        "replacement": "以太陽能板電壓 solar_voltage ＋ 農試所 113 年報區域 ETc 基準替代",
+        "ablation_impact": "農試所二期作 ETc 曲線＋Cat.1 主機免費 solar_voltage 已可代理蒸散與陰雨",
+        "replacement": "免加購（軟感測替代）",
     },
     {
         "id": "eh_meter",
-        "name": "氧化還原電位 (Eh) 監測探頭",
-        "category": "建議刪減（免加購）",
+        "name": "【擴場免加購】土壤氧化還原電位 (Eh) 監測探頭",
+        "category": "軟感測免加購",
+        "in_actual_quote": False,
         "unit_cost_ntd": 15000,
         "annual_maint_ntd": 2500,
         "keep_recommended": False,
-        "ablation_impact": "僅用於確認甲烷抑制狀態，高維護成本且易受硫化物毒化",
-        "replacement": "依顧問報告文獻：以「水位 ≤ -5 cm 連續落乾 7–10 天」軟感測推估 Eh (+100~+300 mV)",
+        "ablation_impact": "極易受水田硫化物毒化且維護成本高昂",
+        "replacement": "免加購（以 AWD 水位 ≤ -5 cm 落乾天數軟感測推估 Eh +100~+300 mV）",
+    },
+    {
+        "id": "deep_piezometer",
+        "name": "【擴場免加購】深層地下水位觀測井（-30 cm 專用壓力計）",
+        "category": "軟感測免加購",
+        "in_actual_quote": False,
+        "unit_cost_ntd": 12000,
+        "annual_maint_ntd": 1200,
+        "keep_recommended": False,
+        "ablation_impact": "實體水尺僅埋深 -10 cm，傳統須另鑽深井量測 Safe AWD -15 cm 紅線",
+        "replacement": "免加購（由表土／犁底層分層孔隙率盲區演算法軟感測推估）",
     },
 ]
 
