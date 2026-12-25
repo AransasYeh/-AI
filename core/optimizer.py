@@ -341,6 +341,42 @@ def evaluate_safety_alerts(
     return alerts, slurry_locked, lock_reasons
 
 
+def calculate_pure_slurry_1hr_infil_cap(
+    area_m2: float,
+    curr_cm: float,
+    soil_cfg: Dict[str, Any] = None,
+    topo_factor: float = 0.70,
+    max_infil_hr: float = 1.0,
+) -> Tuple[float, float]:
+    """
+    Calculate maximum pure-slurry volume (m3) and equivalent depth (cm) that can completely infiltrate
+    into the soil within `max_infil_hr` (default 1.0 hr) without surface ponding:
+      - If soil surface is unsaturated (curr_cm < 0): dry topsoil pore intake (min(|curr_cm|, 15) * Sy_top)
+        plus 1-hour topsoil saturated hydraulic conductivity intake (Ks_upland / 24 * max_infil_hr).
+      - If soil surface is already ponded (curr_cm >= 0): saturated paddy plow-pan percolation only
+        (paddy_perc / 24 * max_infil_hr).
+    """
+    if soil_cfg is None:
+        ks_upland = 18.50
+        paddy_perc = 1.10
+        sy_top = 0.12
+    else:
+        ks_upland = float(soil_cfg.get("ks_upland_cm_day", 18.50))
+        paddy_perc = float(soil_cfg.get("paddy_perc_cm_day", 1.10))
+        sy_top = float(soil_cfg.get("specific_yield", 0.12))
+
+    hrs = max(0.1, float(max_infil_hr))
+    if curr_cm < 0.0:
+        dry_pore_cm = min(abs(curr_cm), 15.0) * sy_top
+        ks_intake_cm = (ks_upland / 24.0) * hrs
+        d_infil_cm = dry_pore_cm + ks_intake_cm
+    else:
+        d_infil_cm = (paddy_perc / 24.0) * hrs
+
+    v_infil_m3 = area_m2 * (d_infil_cm / 100.0) * topo_factor
+    return round(v_infil_m3, 3), round(d_infil_cm, 2)
+
+
 def solve_irrigation_mix(
     total_vol_m3: float,
     area_m2: float,
@@ -355,8 +391,12 @@ def solve_irrigation_mix(
     force_pure_slurry: bool = False,
     pump_water_m3_hr: float = 18.0,
     pump_slurry_m3_hr: float = 12.0,
-    enforce_min_infil_hr: bool = False,
-    min_infil_hr: float = 1.0,
+    enforce_infil_1hr_rule: bool = True,
+    max_infil_hr: float = 1.0,
+    min_mix_water_pct: float = 10.0,
+    curr_cm: float = -5.0,
+    soil_cfg: Dict[str, Any] = None,
+    topo_factor: float = 0.70,
 ) -> Dict[str, Any]:
     """
     Solve optimal Biogas Slurry (Vs) + Fresh Water (Vw) allocation via SciPy HiGHS Linear Programming.
@@ -366,12 +406,23 @@ def solve_irrigation_mix(
       2. Vs * (TN_ppm / 1000) <= max_N_kg  (Stage nitrogen mass balance)
       3. Vs * slurry_ec + Vw * water_ec <= mix_ec_cap * total_vol_m3
       4. 0 <= Vs <= total_vol_m3, 0 <= Vw <= total_vol_m3
-      5. Optional Regulatory Min Infiltration / Application Duration Constraint (default >= 1.0 hr):
-         Ensures slurry is applied/infiltrated over at least `min_infil_hr` hours to prevent surface runoff.
-         If default pump flow would finish faster, outputs safe throttled flow rate Q_safe = Vs / min_infil_hr.
+      5. Regulatory Rule (confirmed by consulting company 2026-12-25):
+         - Pure Slurry (Vw = 0, no irrigation water mixed): MUST completely infiltrate within 1.0 hr
+           -> Vs <= V_infil_1hr (soil-texture-specific 1-hour infiltration capacity).
+         - Mixed with Irrigation Water (Vw > 0): NO 1-hour infiltration limit!
+         In LP mode, if unconstrained optimum tries pure slurry (Vw = 0) exceeding V_infil_1hr,
+         disjunctive LP compares Regime 1 (pure slurry <= V_infil_1hr) vs Regime 2 (mixed with at least
+         min_mix_water_pct% freshwater, exempt from 1-hr limit) and picks the legal global optimum.
     """
     area_ha = area_m2 / 10000.0
     max_n_kg = stage_cfg["max_n_kg_ha"] * area_ha
+    v_infil_1hr, d_infil_1hr = calculate_pure_slurry_1hr_infil_cap(
+        area_m2=area_m2,
+        curr_cm=curr_cm,
+        soil_cfg=soil_cfg,
+        topo_factor=topo_factor,
+        max_infil_hr=max_infil_hr,
+    )
 
     if total_vol_m3 <= 1e-6:
         return {
@@ -390,24 +441,53 @@ def solve_irrigation_mix(
             "water_pump_min": 0.0,
             "slurry_pump_min": 0.0,
             "effective_slurry_pump_min": 0.0,
-            "safe_slurry_flow_m3_hr": pump_slurry_m3_hr,
-            "infil_constraint_active": enforce_min_infil_hr,
+            "v_infil_1hr_m3": v_infil_1hr,
+            "d_infil_1hr_cm": d_infil_1hr,
+            "infil_rule_active": enforce_infil_1hr_rule,
+            "infil_exempt_by_mix": True,
             "infil_compliant": True,
             "infil_note": "本次無需補水或施灌沼液。",
             "solver_status": "無需進水",
             "binding_constraint": "水位高於目標無需補水",
         }
 
+    infil_exempt_by_mix = False
+    infil_compliant = True
+    infil_note = "未啟用法規 1 小時入滲檢核，或本次為純清水無沼液施灌。"
+    pure_slurry_deficit_m3 = 0.0
+
     if force_pure_slurry and not slurry_locked:
-        vs = total_vol_m3
-        vw = 0.0
-        binding = "純沼液施灌模式（低濃發酵原液）"
-        solver_status = "手動純沼液模式"
+        if enforce_infil_1hr_rule and total_vol_m3 > v_infil_1hr:
+            vs = v_infil_1hr
+            vw = 0.0
+            pure_slurry_deficit_m3 = max(0.0, total_vol_m3 - vs)
+            infil_exempt_by_mix = False
+            infil_compliant = False
+            binding = f"法規純沼液 {max_infil_hr:.1f} 小時入滲上限（≤ {v_infil_1hr:.2f} m³，尚差 {pure_slurry_deficit_m3:.2f} m³）"
+            solver_status = "純沼液受法規 1 小時入滲限制截斷"
+            infil_note = (
+                f"⚠️ 依現行法規，純沼液（未混灌溉水）須於 {max_infil_hr:.1f} 小時內完全入滲！"
+                f"當前土質與水位下 {max_infil_hr:.1f} 小時最大入滲量僅 {v_infil_1hr:.2f} m³（等水深 {d_infil_1hr:.2f} cm），"
+                f"已自動限縮純沼液量防積水違規；若取消「純沼液模式」改採「沼液＋灌溉水混灌」，即可依法免受 1 小時入滲限制並補滿 {total_vol_m3:.2f} m³！"
+            )
+        else:
+            vs = total_vol_m3
+            vw = 0.0
+            infil_exempt_by_mix = False
+            infil_compliant = True
+            binding = "純沼液施灌模式（低濃發酵原液，符合 1 小時內完全入滲）"
+            solver_status = "手動純沼液模式（合規）"
+            infil_note = (
+                f"✅ 本次純沼液量 {vs:.2f} m³ ≤ 當前土質 {max_infil_hr:.1f} 小時最大入滲能力（{v_infil_1hr:.2f} m³），可於 {max_infil_hr:.1f} 小時內完全入滲合規。"
+            )
     elif slurry_locked or max_n_kg <= 0.0:
         vs = 0.0
         vw = total_vol_m3
         binding = "安全防護罩／生育期斷氮鎖閥（純清水 0:1）"
         solver_status = "規則鎖閥 → 純清水"
+        infil_exempt_by_mix = True
+        infil_compliant = True
+        infil_note = "✅ 本次為純清水灌溉（無沼液），無 1 小時入滲管制問題。"
     else:
         # HiGHS LP: minimize -Vs  =>  c = [-1, 0] for [Vs, Vw]
         c = np.array([-1.0, 0.0])
@@ -430,33 +510,78 @@ def solve_irrigation_mix(
             vs = float(np.clip(res.x[0], 0.0, total_vol_m3))
             vw = float(max(0.0, total_vol_m3 - vs))
             solver_status = "HiGHS 線性規劃最佳解"
-            # Determine binding constraint
-            if vs >= total_vol_m3 - 1e-4:
-                binding = "總需水量上限（全量沼液未超氮與 EC）"
-            elif abs(vs * n_per_m3 - max_n_kg) < 1e-3:
-                binding = f"當期純氮上限守恆（≤ {max_n_kg:.2f} kg N）"
+
+            # Disjunctive regulatory check:
+            # If unconstrained LP yielded pure slurry (vw ~ 0) AND exceeds 1-hour soil infiltration cap:
+            # Compare Regime 1 (pure slurry <= v_infil_1hr) vs Regime 2 (mix with >= min_mix_water_pct% irrigation water -> exempt!)
+            if enforce_infil_1hr_rule and vs > 1e-4:
+                if vw <= 1e-3 and vs > v_infil_1hr:
+                    min_w = total_vol_m3 * max(0.01, min(0.50, float(min_mix_water_pct) / 100.0))
+                    # Solve Regime 2 with Vw >= min_w (qualifies as mixed with irrigation water -> exempt!)
+                    res_mix = linprog(
+                        c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq,
+                        bounds=[(0.0, total_vol_m3 - min_w), (min_w, total_vol_m3)],
+                        method="highs",
+                    )
+                    vs_mix = float(np.clip(res_mix.x[0], 0.0, total_vol_m3 - min_w)) if res_mix.success else 0.0
+                    if vs_mix >= v_infil_1hr:
+                        vs = vs_mix
+                        vw = float(max(0.0, total_vol_m3 - vs))
+                        infil_exempt_by_mix = True
+                        infil_compliant = True
+                        binding = f"法規免限自動混水（混入 {min_mix_water_pct:.0f}% 灌溉水免除純沼液 1 小時入滲限制）"
+                        infil_note = (
+                            f"✅ 原最佳解為純沼液 {total_vol_m3:.2f} m³（超過土質 {max_infil_hr:.1f} 小時入滲上限 {v_infil_1hr:.2f} m³）；"
+                            f"LP 已自動混入 {vw:.2f} m³（{min_mix_water_pct:.0f}%）灌溉水，符合「混合灌溉水免受 1 小時入滲限制」且將沼液去化極大化至 {vs:.2f} m³！"
+                        )
+                    else:
+                        vs = v_infil_1hr
+                        vw = float(max(0.0, total_vol_m3 - vs))
+                        infil_exempt_by_mix = vw > 1e-3
+                        infil_compliant = True
+                        binding = f"法規純沼液 {max_infil_hr:.1f} 小時入滲上限（≤ {v_infil_1hr:.2f} m³）"
+                        infil_note = f"✅ 已依土壤 {max_infil_hr:.1f} 小時入滲能力上限（{v_infil_1hr:.2f} m³）安全配比。"
+                elif vw > 1e-3:
+                    infil_exempt_by_mix = True
+                    infil_compliant = True
+                    if abs(vs * n_per_m3 - max_n_kg) < 1e-3:
+                        binding = f"當期純氮上限守恆（≤ {max_n_kg:.2f} kg N）｜混灌免限"
+                    else:
+                        binding = f"混灌水體 EC 上限（≤ {mix_ec_cap:.2f} mS/cm）｜混灌免限"
+                    infil_note = (
+                        f"✅ 本處方已混合灌溉清水 {vw:.2f} m³（配比 {vs:.2f} : {vw:.2f}），依法「混合灌溉水免受 1 小時入滲時間限制」（參考：純沼液 1 小時入滲上限僅 {v_infil_1hr:.2f} m³）。"
+                    )
+                else:
+                    infil_exempt_by_mix = False
+                    infil_compliant = True
+                    binding = f"總需水量上限（純沼液 {vs:.2f} m³ ≤ {max_infil_hr:.1f} hr 入滲上限 {v_infil_1hr:.2f} m³）"
+                    infil_note = (
+                        f"✅ 本次純沼液量 {vs:.2f} m³ 未超過當前土質 {max_infil_hr:.1f} 小時入滲上限（{v_infil_1hr:.2f} m³），可於 1 小時內完全入滲合規。"
+                    )
             else:
-                binding = f"混灌水體 EC 上限（≤ {mix_ec_cap:.2f} mS/cm）"
+                if vs >= total_vol_m3 - 1e-4:
+                    binding = "總需水量上限（全量沼液未超氮與 EC）"
+                elif abs(vs * n_per_m3 - max_n_kg) < 1e-3:
+                    binding = f"當期純氮上限守恆（≤ {max_n_kg:.2f} kg N）"
+                else:
+                    binding = f"混灌水體 EC 上限（≤ {mix_ec_cap:.2f} mS/cm）"
         else:
             vs = 0.0
             vw = total_vol_m3
             solver_status = "約束過嚴 → 安全降級純清水"
             binding = "EC 或水質約束無可行解"
 
-    mix_ec = (vs * slurry_ec + vw * water_ec) / total_vol_m3 if total_vol_m3 > 0 else water_ec
+    actual_total_m3 = vs + vw
+    mix_ec = (vs * slurry_ec + vw * water_ec) / actual_total_m3 if actual_total_m3 > 0 else water_ec
 
     # Nutrient accounting: K2O = K * 1.2046, P2O5 = P * 2.2914
     n_kg = vs * (slurry_tn_ppm / 1000.0)
     k2o_kg = vs * (slurry_k_ppm / 1000.0) * 1.2046
     p2o5_kg = vs * (slurry_tp_ppm / 1000.0) * 2.2914
 
-    # Carbon offset accounting (aligned with GAS & consultant report AL-TMS0001):
-    # - Synthetic N replacement: ~5.6 kg CO2e / kg N; K2O replacement: ~0.65 kg CO2e / kg K2O
-    # - Avoided groundwater pumping for slurry volume: 0.2 kWh/m3 * 0.495 kg CO2e/kWh = 0.099 kg CO2e/m3
-    # - Calibrated to match GAS baseline (3.68 t low-conc slurry -> 3.34 kg CO2e including N+K+avoided treatment/pump)
     co2e_fert_kg = n_kg * 5.60 + k2o_kg * 0.65 + p2o5_kg * 0.50
     co2e_pump_kg = vs * 0.099
-    co2e_total_kg = co2e_fert_kg + co2e_pump_kg + vs * 0.05  # small avoided aeration credit
+    co2e_total_kg = co2e_fert_kg + co2e_pump_kg + vs * 0.05
 
     if vs <= 1e-4:
         ratio_label = "0 : 1（純清水）"
@@ -472,32 +597,8 @@ def solve_irrigation_mix(
     water_pump_min = (vw / pump_water_m3_hr) * 60.0 if pump_water_m3_hr > 0 else 0.0
     slurry_pump_min = (vs / pump_slurry_m3_hr) * 60.0 if pump_slurry_m3_hr > 0 else 0.0
 
-    # Regulatory minimum infiltration / application duration check (configurable placeholder pending exact statute)
-    min_infil_min = max(0.0, float(min_infil_hr)) * 60.0
-    effective_slurry_pump_min = slurry_pump_min
-    safe_slurry_flow_m3_hr = pump_slurry_m3_hr
-    infil_compliant = True
-    infil_note = "未啟用法規最小入滲時間約束，或本次為純清水無需沼液入滲管制。"
-
-    if enforce_min_infil_hr and vs > 1e-4 and min_infil_min > 0:
-        if slurry_pump_min < min_infil_min:
-            infil_compliant = False
-            safe_slurry_flow_m3_hr = vs / float(min_infil_hr)
-            effective_slurry_pump_min = min_infil_min
-            infil_note = (
-                f"⚠️ 原泵浦全速僅需 {slurry_pump_min:.1f} 分鐘（低於法規下限 {min_infil_min:.0f} 分鐘），"
-                f"已觸發防逕流限速：請將沼液進水流量調降／分段節流至 ≤ {safe_slurry_flow_m3_hr:.2f} m³/hr，"
-                f"確保沼液完整緩慢入滲 ≥ {min_infil_hr:.1f} 小時（待顧問公司補齊最終條文後可微調門檻）。"
-            )
-            binding = f"{binding} ＋ 法規入滲 ≥ {min_infil_hr:.1f} hr 節流約束"
-        else:
-            infil_compliant = True
-            infil_note = (
-                f"✅ 沼液施灌歷時 {slurry_pump_min:.1f} 分鐘（≥ 法規下限 {min_infil_min:.0f} 分鐘），符合緩慢入滲防逕流規定。"
-            )
-
     return {
-        "total_m3": round(total_vol_m3, 2),
+        "total_m3": round(actual_total_m3, 2),
         "slurry_m3": round(vs, 2),
         "water_m3": round(vw, 2),
         "ratio_label": ratio_label,
@@ -511,9 +612,11 @@ def solve_irrigation_mix(
         "co2e_total_kg": round(co2e_total_kg, 2),
         "water_pump_min": round(water_pump_min, 1),
         "slurry_pump_min": round(slurry_pump_min, 1),
-        "effective_slurry_pump_min": round(effective_slurry_pump_min, 1),
-        "safe_slurry_flow_m3_hr": round(safe_slurry_flow_m3_hr, 2),
-        "infil_constraint_active": enforce_min_infil_hr,
+        "effective_slurry_pump_min": round(slurry_pump_min, 1),
+        "v_infil_1hr_m3": v_infil_1hr,
+        "d_infil_1hr_cm": d_infil_1hr,
+        "infil_rule_active": enforce_infil_1hr_rule,
+        "infil_exempt_by_mix": infil_exempt_by_mix,
         "infil_compliant": infil_compliant,
         "infil_note": infil_note,
         "solver_status": solver_status,

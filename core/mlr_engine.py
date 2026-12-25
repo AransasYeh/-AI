@@ -722,8 +722,9 @@ def generate_rolling_schedule(
     mix_ec_cap: float = 1.5,
     pump_water_m3_hr: float = 18.0,
     pump_slurry_m3_hr: float = 12.0,
-    enforce_min_infil_hr: bool = False,
-    min_infil_hr: float = 1.0,
+    enforce_infil_1hr_rule: bool = True,
+    max_infil_hr: float = 1.0,
+    min_mix_water_pct: float = 10.0,
     horizon_days: int = 21,
 ) -> Tuple[pd.DataFrame, str]:
     """
@@ -808,14 +809,14 @@ def generate_rolling_schedule(
             mix_ec_cap=mix_ec_cap,
             pump_water_m3_hr=pump_water_m3_hr,
             pump_slurry_m3_hr=pump_slurry_m3_hr,
-            enforce_min_infil_hr=enforce_min_infil_hr,
-            min_infil_hr=min_infil_hr,
+            enforce_infil_1hr_rule=enforce_infil_1hr_rule,
+            max_infil_hr=max_infil_hr,
+            min_mix_water_pct=min_mix_water_pct,
+            curr_cm=start_lvl,
+            soil_cfg=soil_cfg,
+            topo_factor=topo_factor,
         )
-        note_str = (
-            f"建議節流 ≤ {mix['safe_slurry_flow_m3_hr']:.2f} m³/hr 符 ≥{min_infil_hr:.1f}hr 入滲"
-            if (enforce_min_infil_hr and not mix["infil_compliant"])
-            else (reasons[0] if reasons else mix["binding_constraint"])
-        )
+        note_str = reasons[0] if reasons else mix["binding_constraint"]
         rows.append({
             "序號": f"循環 {cycle_idx}",
             "預估作業時間": event_time.strftime("%Y/%m/%d %H:%M"),

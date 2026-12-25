@@ -43,17 +43,12 @@ def generate_rule_based_briefing(
     )
 
     infil_line = (
-        f"\n* **法規入滲時間檢核**：{mix_res['infil_note']}"
-        if mix_res.get("infil_constraint_active")
+        f"\n* **法規 1 小時入滲檢核**：{mix_res['infil_note']}"
+        if mix_res.get("infil_rule_active")
         else ""
     )
     water_run_str = f"**{format_pump_duration(mix_res['water_pump_min'])}**"
-    eff_slurry_min = mix_res.get("effective_slurry_pump_min", mix_res["slurry_pump_min"])
-    slurry_run_str = (
-        f"**{format_pump_duration(eff_slurry_min)}**（節流至 ≤ `{mix_res['safe_slurry_flow_m3_hr']:.2f} m³/hr`）"
-        if (mix_res.get("infil_constraint_active") and not mix_res.get("infil_compliant", True))
-        else f"**{format_pump_duration(mix_res['slurry_pump_min'])}**"
-    )
+    slurry_run_str = f"**{format_pump_duration(mix_res['slurry_pump_min'])}**"
 
     return f"""### 🧠 AI 農藝專家情勢綜合診斷報告
 
@@ -145,7 +140,7 @@ def generate_daily_work_order_md(
 - **建議介質與配比**：**{mix_res['ratio_label']}**
 - **總灌注水量**：**{mix_res['total_m3']:.2f} m³**（{mix_res['total_m3']*1000:,.0f} 公升）
   - 清水抽水馬達：**{mix_res['water_m3']:.2f} 公噸** ➔ 預計開啟 **{format_pump_duration(mix_res['water_pump_min'])}**
-  - 沼液計量泵浦：**{mix_res['slurry_m3']:.2f} 公噸** ➔ 預計開啟 **{format_pump_duration(mix_res.get('effective_slurry_pump_min', mix_res['slurry_pump_min']))}**{f"（法規防逕流節流至 ≤ {mix_res['safe_slurry_flow_m3_hr']:.2f} m³/hr）" if (mix_res.get('infil_constraint_active') and not mix_res.get('infil_compliant', True)) else ""}
+  - 沼液計量泵浦：**{mix_res['slurry_m3']:.2f} 公噸** ➔ 預計開啟 **{format_pump_duration(mix_res['slurry_pump_min'])}**{f"（⚠️ 純沼液已依 1 小時入滲上限截斷至 {mix_res['v_infil_1hr_m3']:.2f} m³，改混灌溉水則無限制）" if (mix_res.get('infil_rule_active') and not mix_res.get('infil_compliant', True)) else ("（✅ 混合灌溉水免受 1 小時入滲限制）" if (mix_res.get('infil_rule_active') and mix_res.get('infil_exempt_by_mix') and mix_res['slurry_m3'] > 0) else "")}
 - **養分與減碳紀錄**：純氮 {mix_res['n_kg']:.3f} kg｜氧化鉀 {mix_res['k2o_kg']:.3f} kg｜減碳 +{mix_res['co2e_total_kg']:.2f} kg CO₂e
 
 ---
