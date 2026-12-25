@@ -268,20 +268,27 @@ DATA_DIR = BASE_DIR / "data"
 # Cached Data & MLR Pipeline Loaders
 # ---------------------------------------------------------------------------
 @st.cache_data(show_spinner=False)
-def load_historical_json() -> dict:
+def load_historical_json(file_mtime: float, file_size: int) -> dict:
     with open(DATA_DIR / "historical_logs.json", "r", encoding="utf-8") as f:
         return json.load(f)
 
 
 @st.cache_data(show_spinner=False)
-def load_bundled_sensors() -> pd.DataFrame:
+def load_bundled_sensors(file_sigs: tuple) -> pd.DataFrame:
     paths = [DATA_DIR / "FD-1081_clean_raw.csv", DATA_DIR / "FD-1082_clean_raw.csv"]
     return load_and_clean_sensor_data(paths, None)
 
 
+def _file_sig(p: Path) -> tuple:
+    st_info = p.stat() if p.exists() else None
+    return (st_info.st_mtime, st_info.st_size) if st_info else (0.0, 0)
+
+
 def get_active_sensor_df(uploaded_files) -> pd.DataFrame:
+    paths = [DATA_DIR / "FD-1081_clean_raw.csv", DATA_DIR / "FD-1082_clean_raw.csv"]
+    sigs = tuple(_file_sig(p) for p in paths)
     if not uploaded_files:
-        return load_bundled_sensors()
+        return load_bundled_sensors(sigs)
     extra_dfs = []
     for uf in uploaded_files:
         try:
@@ -295,11 +302,11 @@ def get_active_sensor_df(uploaded_files) -> pd.DataFrame:
                 st.sidebar.error(f"讀取上傳檔案 `{uf.name}` 失敗：{exc}")
         except Exception as exc:
             st.sidebar.error(f"讀取上傳檔案 `{uf.name}` 失敗：{exc}")
-    paths = [DATA_DIR / "FD-1081_clean_raw.csv", DATA_DIR / "FD-1082_clean_raw.csv"]
     return load_and_clean_sensor_data(paths, extra_dfs)
 
 
-hist_data = load_historical_json()
+_hist_sig = _file_sig(DATA_DIR / "historical_logs.json")
+hist_data = load_historical_json(_hist_sig[0], _hist_sig[1])
 
 # Session state defaults for cover page, bidirectional area sync & quick demo scenarios
 if "entered_app" not in st.session_state:
@@ -655,12 +662,12 @@ with tab1:
                 format_func=lambda k: NH3_TO_TN_MODES[k]["label"],
             )
             nh3_measured = nh3_c2.number_input(
-                "感測器實測氨氮 NH₃-N (ppm)",
+                "感測器實測氨氮 NH₃-N (mg/L)",
                 min_value=1.0,
                 max_value=800.0,
-                value=45.0,
-                step=1.0,
-                help="10/11 案場實測入田氨氮調整至約 45 ppm（1:1 混配），依好氧曝氣 40%–60% 推估總氮為 75–113 ppm",
+                value=49.18,
+                step=0.5,
+                help="預設帶入 2026/10/12 16:00 設備 20210426150103 施灌實測值 49.18 mg/L（稀釋前原液穩態 70.5 mg/L 對應台宇 TN 113 mg/L，實測佔比 62.4%）",
             )
             nh3_est = estimate_tn_from_ammonia(nh3_measured, mode=nh3_mode_key)
             st.info(
@@ -694,23 +701,32 @@ with tab1:
         st.session_state.slurry_tn = slurry_tn
         st.session_state.slurry_k = slurry_k
 
-        with st.expander("🔧 馬達流量、法規最小入滲時間 (≥ 1 hr) 與乾裂參數", expanded=False):
+        with st.expander("🔧 馬達流量、法規「純沼液 1 小時內入滲」與乾裂參數", expanded=False):
             pm1, pm2 = st.columns(2)
             pump_water_m3_hr = pm1.number_input("清水抽水機流量 (m³/hr)", 2.0, 120.0, 18.0, step=1.0)
             pump_slurry_m3_hr = pm2.number_input("沼液計量泵流量 (m³/hr)", 1.0, 60.0, 12.0, step=1.0)
-            reg1, reg2 = st.columns([1.2, 1.0])
-            enforce_min_infil_hr = reg1.checkbox(
-                "⚖️ 啟用法規最小入滲／施灌時間約束",
+            enforce_infil_1hr_rule = st.checkbox(
+                "⚖️ 啟用法規「純沼液 1 小時內須入滲（混合灌溉水無限制）」約束",
                 value=True,
-                help="顧問公司需求：確保沼液施灌／入滲歷時不低於法定門檻（預設 ≥ 1.0 hr）以防地表逕流；待取得確切法規條文後可直接調整門檻。",
+                help="依顧問公司確認法規：純沼液施灌須於 1 小時內完全入滲土壤不得積水；但若與灌溉清水混合施灌則免受此限制。",
             )
-            min_infil_hr = reg2.number_input(
-                "法定最小入滲時間 (小時)",
+            reg1, reg2 = st.columns(2)
+            max_infil_hr = reg1.number_input(
+                "純沼液入滲時限 (小時)",
                 min_value=0.5,
-                max_value=6.0,
+                max_value=4.0,
                 value=1.0,
                 step=0.5,
-                disabled=not enforce_min_infil_hr,
+                disabled=not enforce_infil_1hr_rule,
+            )
+            min_mix_water_pct = reg2.number_input(
+                "自動混灌最低清水比例 (%)",
+                min_value=5.0,
+                max_value=50.0,
+                value=10.0,
+                step=5.0,
+                disabled=not enforce_infil_1hr_rule,
+                help="當無約束解偏向純沼液且超過 1 小時入滲上限時，LP 自動混入此最低比例灌溉水以合法免除 1 小時限制。",
             )
             is_post_crack_global = st.checkbox("曬田後表土乾裂加速模式（優勢流滲漏修正）", value=(dat >= 45))
 
@@ -763,8 +779,12 @@ with tab1:
         force_pure_slurry=force_pure_slurry,
         pump_water_m3_hr=pump_water_m3_hr,
         pump_slurry_m3_hr=pump_slurry_m3_hr,
-        enforce_min_infil_hr=enforce_min_infil_hr,
-        min_infil_hr=min_infil_hr,
+        enforce_infil_1hr_rule=enforce_infil_1hr_rule,
+        max_infil_hr=max_infil_hr,
+        min_mix_water_pct=min_mix_water_pct,
+        curr_cm=eff_curr_cm,
+        soil_cfg=soil_cfg_eff,
+        topo_factor=topo_factor,
     )
 
     with right_col:
@@ -804,11 +824,11 @@ with tab1:
         )
 
         st.caption(f"🔧 求解狀態：`{mix_res['solver_status']}` ｜ 生效約束：**{mix_res['binding_constraint']}**")
-        if enforce_min_infil_hr and mix_res["slurry_m3"] > 0:
+        if enforce_infil_1hr_rule and mix_res["slurry_m3"] > 0:
             if mix_res["infil_compliant"]:
-                st.success(f"⚖️ **法規入滲檢核**：{mix_res['infil_note']}")
+                st.success(f"⚖️ **法規 1 小時入滲檢核**：{mix_res['infil_note']}")
             else:
-                st.warning(f"⚖️ **法規入滲節流指令**：{mix_res['infil_note']}")
+                st.warning(f"⚖️ **法規純沼液入滲上限警示**：{mix_res['infil_note']}")
 
     st.divider()
 
@@ -1098,7 +1118,9 @@ with tab2:
             slurry_tn_ppm=slurry_tn, slurry_k_ppm=slurry_k, slurry_ec=slurry_ec,
             force_pure_slurry=force_pure_slurry,
             pump_water_m3_hr=pump_water_m3_hr, pump_slurry_m3_hr=pump_slurry_m3_hr,
-            enforce_min_infil_hr=enforce_min_infil_hr, min_infil_hr=min_infil_hr,
+            enforce_infil_1hr_rule=enforce_infil_1hr_rule, max_infil_hr=max_infil_hr,
+            min_mix_water_pct=min_mix_water_pct, curr_cm=sim_trigger_cm,
+            soil_cfg=soil_cfg_eff, topo_factor=topo_factor,
         )
 
         st.success(
@@ -1145,8 +1167,9 @@ with tab2:
         slurry_ec=slurry_ec,
         pump_water_m3_hr=pump_water_m3_hr,
         pump_slurry_m3_hr=pump_slurry_m3_hr,
-        enforce_min_infil_hr=enforce_min_infil_hr,
-        min_infil_hr=min_infil_hr,
+        enforce_infil_1hr_rule=enforce_infil_1hr_rule,
+        max_infil_hr=max_infil_hr,
+        min_mix_water_pct=min_mix_water_pct,
         horizon_days=horizon_days,
     )
     if len(sched_df):
@@ -1281,18 +1304,22 @@ with tab4:
 
     st.divider()
 
-    # Interactive Hardware BOM & Soft-Sensor Replacement Calculator
-    st.markdown("### 💰 軟感測替代矩陣與互動式降本試算器（單價可改為顧問公司實際報價）")
-    num_plots = st.slider("規劃部署田區數量（站點數）", 1, 20, 2)
+    # Interactive Hardware BOM & Soft-Sensor Replacement Calculator (Calibrated to Actual NT$30,000/set Quote!)
+    st.markdown("### 💰 實測報價拆解（單組 NT$30,000／2 組共 6 萬元）與軟感測降本試算器")
+    st.info(
+        "**真實報價基準對齊**：顧問公司實際採購之單套規格為「長距離 Cat.1 太陽能主機＋角鋼＋水尺式水位計＋土壤三合一（溫/濕/EC）＋埋設式 pH 感測器」，"
+        "實報 **NT$ 30,000／組（2 組共 NT$ 60,000）**。下方已將實報項目精確拆算至 NT$ 30,000，並將「軟感測免加購之科研儀器（微氣象站／Eh／深層水位井）」獨立並列，讓真實降本與擴場省費一目了然。"
+    )
+    num_plots = st.slider("規劃部署田區數量（站點數；本案示範場為 2 組）", 1, 20, 2)
 
-    bom_records = []
-    full_capex_per_plot = 0
-    full_opex_per_plot = 0
+    quote_capex_per_plot = 0
+    quote_opex_per_plot = 0
+    full_research_capex_per_plot = 0
     opt_capex_per_plot = 0
     opt_opex_per_plot = 0
 
     for idx, item in enumerate(DEFAULT_SENSOR_BOM):
-        c1, c2, c3, c4, c5 = st.columns([2.2, 0.9, 1.0, 1.0, 2.3])
+        c1, c2, c3, c4, c5 = st.columns([2.3, 0.9, 1.0, 0.9, 2.2])
         keep = c1.checkbox(
             f"**{item['name']}** (`{item['category']}`)",
             value=item["keep_recommended"],
@@ -1300,34 +1327,38 @@ with tab4:
         )
         unit_cost = c2.number_input("單價 (NT$)", 0, 100000, int(item["unit_cost_ntd"]), step=500, key=f"bom_c_{idx}")
         maint_cost = c3.number_input("年維護 (NT$)", 0, 20000, int(item["annual_maint_ntd"]), step=200, key=f"bom_m_{idx}")
-        c4.caption(f"狀態：{'✅ 保留' if keep else '✂️ 刪減/替代'}")
+        c4.caption(f"狀態：{'✅ 保留' if keep else '✂️ 刪減/免購'}")
         c5.caption(f"**替代／依據**：{item['replacement']}")
 
-        full_capex_per_plot += unit_cost
-        full_opex_per_plot += maint_cost
+        full_research_capex_per_plot += unit_cost
+        if item.get("in_actual_quote", True):
+            quote_capex_per_plot += unit_cost
+            quote_opex_per_plot += maint_cost
         if keep:
             opt_capex_per_plot += unit_cost
             opt_opex_per_plot += maint_cost
-        bom_records.append((item["name"], keep, unit_cost, maint_cost))
 
     # Add shared 1x handheld pH meter (NT$1,500) if inline pH is removed
     inline_ph_kept = st.session_state.get("bom_keep_inline_ph", False)
     shared_handheld_ph = 0 if inline_ph_kept else 1500
 
-    total_full_capex = full_capex_per_plot * num_plots
+    total_quote_capex = quote_capex_per_plot * num_plots
+    total_research_capex = full_research_capex_per_plot * num_plots
     total_opt_capex = opt_capex_per_plot * num_plots + shared_handheld_ph
-    capex_saved = total_full_capex - total_opt_capex
-    capex_saved_pct = (capex_saved / total_full_capex * 100.0) if total_full_capex > 0 else 0.0
+    quote_saved = total_quote_capex - total_opt_capex
+    quote_saved_pct = (quote_saved / total_quote_capex * 100.0) if total_quote_capex > 0 else 0.0
+    research_saved_pct = ((total_research_capex - total_opt_capex) / total_research_capex * 100.0) if total_research_capex > 0 else 0.0
 
-    total_full_opex = full_opex_per_plot * num_plots
+    total_quote_opex = quote_opex_per_plot * num_plots
     total_opt_opex = opt_opex_per_plot * num_plots
-    opex_saved = total_full_opex - total_opt_opex
+    opex_saved = total_quote_opex - total_opt_opex
+    opex_saved_pct = (opex_saved / total_quote_opex * 100.0) if total_quote_opex > 0 else 0.0
 
     bc1, bc2, bc3, bc4 = st.columns(4)
-    bc1.metric("傳統全配建置成本", f"NT$ {total_full_capex:,.0f}", f"單站 NT$ {full_capex_per_plot:,.0f}")
-    bc2.metric("精簡核心建置成本", f"NT$ {total_opt_capex:,.0f}", f"含共用電檢手持 pH 計 NT$ {shared_handheld_ph:,}")
-    bc3.metric("硬體建置總節省", f"NT$ {capex_saved:,.0f}", f"降本達 -{capex_saved_pct:.1f}%")
-    bc4.metric("每年校正維護節省", f"NT$ {opex_saved:,.0f}/年", f"原 NT$ {total_full_opex:,.0f} → NT$ {total_opt_opex:,.0f}")
+    bc1.metric("現有實報建置成本", f"NT$ {total_quote_capex:,.0f}", f"實報單組 NT$ {quote_capex_per_plot:,.0f}（{num_plots} 組）")
+    bc2.metric("精簡核心建置成本", f"NT$ {total_opt_capex:,.0f}", f"含全場共用手持 pH 計 NT$ {shared_handheld_ph:,}")
+    bc3.metric("較現有報價直接節省", f"NT$ {quote_saved:,.0f}", f"建置降 -{quote_saved_pct:.1f}%｜較科研全配降 -{research_saved_pct:.1f}%")
+    bc4.metric("每年校正維護費節省", f"NT$ {opex_saved:,.0f}/年", f"維護費大降 -{opex_saved_pct:.1f}%（免埋設 pH 耗材）")
 
 
 # ===========================================================================
@@ -1349,7 +1380,7 @@ with tab5:
     wk1.metric(
         "原生潔淨水累積節水量",
         f"{bk['clean_water_saved_m3'] * scale_factor:,.2f} m³",
-        f"全季節水 {bk['clean_water_saving_pct']:.1f}%（不含 11/23 鼴鼠補漏達 {bk.get('clean_water_saving_ex_mole_pct', 37.4):.1f}%）",
+        f"節水 {bk['clean_water_saving_pct']:.1f}%｜不含鼴鼠 {bk.get('clean_water_saving_ex_mole_pct', 37.4):.1f}%",
     )
     wk2.metric(
         "全期沼液資源化去化量",
